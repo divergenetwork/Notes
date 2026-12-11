@@ -278,7 +278,7 @@ of its own dependency template that the named agent owns.
 ## Not verified
 
 The tool's tests play the daemon's part with a fake, which hands one
-Notes' offer to another's in one process. Nothing here has been run
+Notes' transfer to another's in one process. Nothing here has been run
 against a daemon: that one Notes reaches another's API through it,
 that the daemon's stamp names the calling Notes as read here, and that
 the message reaches the agent, are read from the SDK and not observed.
