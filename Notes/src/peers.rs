@@ -9,11 +9,11 @@
 //!    whose id a Notes is told at its registration. The tool of that
 //!    template that the other agent owns is its Notes, and no other
 //!    tool is ever reached.
-//! 2. **An offer is one HTTP request to that tool's API**, made
+//! 2. **A transfer is one HTTP request to that tool's API**, made
 //!    through the daemon, which starts the other Notes where it is not
 //!    running and tells it who is calling. The answer is what became
-//!    of the offer: an [`Outcome`].
-//! 3. **An offer waits for as long as it says, and no longer.** The
+//!    of the transfer: an [`Outcome`].
+//! 3. **A transfer waits for as long as it says, and no longer.** The
 //!    other Notes ends it then. This end waits a little longer, for an
 //!    answer that is on its way, and then lets go of the request,
 //!    which ends it there too.
@@ -34,22 +34,22 @@ use serde::{Deserialize, Serialize};
 use crate::daemon::Daemon;
 use crate::state::Own;
 
-/// Where a delivery is offered, in a Notes' API.
+/// Where a delivery is asked, in a Notes' API.
 pub const DELIVERIES: &str = "/api/deliveries";
 
 /// Where a request is made, in a Notes' API.
 pub const REQUESTS: &str = "/api/requests";
 
-/// How much longer than an offer says this end waits for its answer:
+/// How much longer than a transfer says this end waits for its answer:
 /// rule 3.
 const GRACE: Duration = Duration::from_secs(15);
 
 /// How many bytes of an answer are read at most.
 const ANSWER: usize = 1024 * 1024;
 
-/// What one agent's Notes offers another's.
+/// What one agent's Notes asks of another's.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Offer {
+pub enum Transfer {
     /// A note of its agent's, to be kept under the same key.
     Delivery {
         /// The note's key.
@@ -64,11 +64,11 @@ pub enum Offer {
     },
 }
 
-impl Offer {
-    /// The key the offer is about.
+impl Transfer {
+    /// The key the transfer is about.
     pub fn key(&self) -> &str {
         match self {
-            Offer::Delivery { key, .. } | Offer::Request { key } => key,
+            Transfer::Delivery { key, .. } | Transfer::Request { key } => key,
         }
     }
 }
@@ -95,7 +95,7 @@ pub struct Request {
     pub seconds: u64,
 }
 
-/// What became of an offer: the answer to it, as JSON.
+/// What became of a transfer: the answer to it, as JSON.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Outcome {
@@ -103,7 +103,7 @@ pub enum Outcome {
     Accepted {
         /// The agent that accepted.
         agent: key::Agent,
-        /// The note's value, where the offer was a request for it.
+        /// The note's value, where the transfer was a request for it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<String>,
     },
@@ -130,19 +130,19 @@ pub struct Peers {
 }
 
 impl Peers {
-    /// Make `offer` to the Notes of the agent `to`, and wait `limit` for
+    /// Make `transfer` to the Notes of the agent `to`, and wait `limit` for
     /// what becomes of it: rules 1 to 3.
-    pub async fn offer(&self, client: &Client, own: &Own, to: &reference::Agent, offer: &Offer, limit: Duration) -> Result<Outcome, String> {
+    pub async fn transfer(&self, client: &Client, own: &Own, to: &reference::Agent, transfer: &Transfer, limit: Duration) -> Result<Outcome, String> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            return fake.offer(own, to, offer, limit).await;
+            return fake.transfer(own, to, transfer, limit).await;
         }
         let seconds = limit.as_secs();
-        let (path, body) = match offer {
-            Offer::Delivery { key, value } => (DELIVERIES, serde_json::to_vec(&Delivery { key: key.clone(), value: value.clone(), seconds })),
-            Offer::Request { key } => (REQUESTS, serde_json::to_vec(&Request { key: key.clone(), seconds })),
+        let (path, body) = match transfer {
+            Transfer::Delivery { key, value } => (DELIVERIES, serde_json::to_vec(&Delivery { key: key.clone(), value: value.clone(), seconds })),
+            Transfer::Request { key } => (REQUESTS, serde_json::to_vec(&Request { key: key.clone(), seconds })),
         };
-        let body = body.map_err(|error| format!("the offer is not JSON: {error}"))?;
+        let body = body.map_err(|error| format!("the transfer is not JSON: {error}"))?;
         // Rule 1. A body is passed on only where its length is stated.
         let frame = api::client::request::Frame {
             dependency: reference::Dependency { template: own.template.clone(), owner: reference::Owner::Agent(to.clone()) },
@@ -157,8 +157,8 @@ impl Peers {
                     async move { api::client::execute::execute(&handle, &frame).await }
                 })
                 .await?;
-            way.body(&body).await.map_err(|error| format!("the offer could not be sent: {error}"))?;
-            way.end().await.map_err(|error| format!("the offer could not be sent: {error}"))?;
+            way.body(&body).await.map_err(|error| format!("the transfer could not be sent: {error}"))?;
+            way.end().await.map_err(|error| format!("the transfer could not be sent: {error}"))?;
             let (mut status, mut answer) = (None, Vec::new());
             loop {
                 match answers.next().await {
@@ -245,8 +245,8 @@ pub mod fake {
     }
 
     impl Fake {
-        /// Hand `offer` to the Notes of `to`, as its API is.
-        pub async fn offer(&self, own: &Own, to: &reference::Agent, offer: &Offer, limit: Duration) -> Result<Outcome, String> {
+        /// Hand `transfer` to the Notes of `to`, as its API is.
+        pub async fn transfer(&self, own: &Own, to: &reference::Agent, transfer: &Transfer, limit: Duration) -> Result<Outcome, String> {
             let notes: Vec<Arc<State>> = self.notes.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).collect();
             let named = |state: &&Arc<State>| {
                 state.own().is_ok_and(|theirs| match to {
@@ -255,7 +255,7 @@ pub mod fake {
                 })
             };
             let Some(theirs) = notes.iter().find(named) else { return Err("that agent has no Notes this one can reach".to_string()) };
-            Ok(crate::exchange::offered(theirs, own.agent.clone(), offer.clone(), limit).await)
+            Ok(crate::exchange::asked(theirs, own.agent.clone(), transfer.clone(), limit).await)
         }
 
         /// Keep what `agent` is told.
@@ -276,7 +276,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_offer_and_its_outcome_are_stated_as_json() {
+    fn a_transfer_and_its_outcome_are_stated_as_json() {
         assert_eq!(serde_json::to_value(Delivery { key: "plan".to_string(), value: "ship it".to_string(), seconds: 300 }).expect("JSON"), json!({ "key": "plan", "value": "ship it", "seconds": 300 }));
         assert_eq!(serde_json::to_value(Request { key: "plan".to_string(), seconds: 60 }).expect("JSON"), json!({ "key": "plan", "seconds": 60 }));
         assert!(serde_json::from_value::<Request>(json!({ "key": "plan", "seconds": 60, "value": "x" })).is_err());

@@ -21,7 +21,7 @@ pub struct Own {
 
 /// The container's own: its client of the proxy beside it, the daemon
 /// it reaches other agents' Notes and its own agent through, its
-/// database, and the offers made to its agent.
+/// database, and the transfers asked of its agent.
 #[derive(Default)]
 pub struct State {
     /// The proxy, as one client: the daemon and Postgres.
@@ -32,7 +32,7 @@ pub struct State {
     pub store: Store,
     /// What this Notes is, once it is registered.
     pub own: OnceLock<Own>,
-    /// The offers made to this agent, and the keys reserved.
+    /// The transfers asked of this agent, and the keys reserved.
     pub exchange: Exchange,
 }
 

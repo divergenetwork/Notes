@@ -2,7 +2,7 @@
 //!
 //! | path | what it is |
 //! |---|---|
-//! | `POST /api/deliveries` | a note offered to this agent: a [`Delivery`] |
+//! | `POST /api/deliveries` | a note sent to this agent: a [`Delivery`] |
 //! | `POST /api/requests` | a note of this agent's asked for: a [`Request`] |
 //!
 //! The rules:
@@ -12,13 +12,13 @@
 //!    in place of anything the caller put there. The caller is to be a
 //!    dependency tool of this Notes' own dependency template, owned by
 //!    an agent: that is another agent's Notes, and that agent is who
-//!    offers. Anything else is `403`, with why.
-//! 2. **Who offers is who the daemon says**, and never what the body
+//!    asks. Anything else is `403`, with why.
+//! 2. **Who asks is who the daemon says**, and never what the body
 //!    says: a body names no agent.
-//! 3. **The answer is `200` and what became of the offer**, an
+//! 3. **The answer is `200` and what became of the transfer**, an
 //!    [`Outcome`], once the agent accepted it, it was rejected, or its
 //!    time ran out. The request is open until then.
-//! 4. **A request that is let go withdraws its offer.**
+//! 4. **A request that is let go withdraws its transfer.**
 
 use std::time::Duration;
 
@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 
 use crate::exchange;
 use crate::mcp::LONGEST;
-use crate::peers::{Delivery, Offer, Outcome, Request};
+use crate::peers::{Delivery, Transfer, Outcome, Request};
 use crate::state::{Own, Shared};
 
 /// The agent whose Notes is calling, from the daemon's stamp: rules 1
@@ -49,25 +49,25 @@ pub fn from(own: &Own, headers: &HeaderMap) -> Result<key::Agent, String> {
     }
 }
 
-/// An offer, made by whoever `headers` say, and what becomes of it:
+/// A transfer, made by whoever `headers` say, and what becomes of it:
 /// rules 1 to 4.
-async fn offered(state: &Shared, headers: &HeaderMap, offer: Offer, seconds: u64) -> (StatusCode, Json<Value>) {
+async fn asked(state: &Shared, headers: &HeaderMap, transfer: Transfer, seconds: u64) -> (StatusCode, Json<Value>) {
     let from = match state.own().and_then(|own| from(own, headers)) {
         Ok(from) => from,
         Err(why) => return (StatusCode::FORBIDDEN, Json(json!({ "error": why }))),
     };
-    let outcome: Outcome = exchange::offered(state, from, offer, Duration::from_secs(seconds.min(LONGEST))).await;
+    let outcome: Outcome = exchange::asked(state, from, transfer, Duration::from_secs(seconds.min(LONGEST))).await;
     (StatusCode::OK, Json(json!(outcome)))
 }
 
 /// `POST /api/deliveries`.
 pub async fn deliveries(State(state): State<Shared>, headers: HeaderMap, Json(delivery): Json<Delivery>) -> (StatusCode, Json<Value>) {
-    offered(&state, &headers, Offer::Delivery { key: delivery.key, value: delivery.value }, delivery.seconds).await
+    asked(&state, &headers, Transfer::Delivery { key: delivery.key, value: delivery.value }, delivery.seconds).await
 }
 
 /// `POST /api/requests`.
 pub async fn requests(State(state): State<Shared>, headers: HeaderMap, Json(request): Json<Request>) -> (StatusCode, Json<Value>) {
-    offered(&state, &headers, Offer::Request { key: request.key }, request.seconds).await
+    asked(&state, &headers, Transfer::Request { key: request.key }, request.seconds).await
 }
 
 #[cfg(test)]
@@ -88,7 +88,7 @@ mod tests {
         let own = Own { template: "77aa".to_string(), agent: serde_json::from_value(json!({ "template": "9f2c", "index": 0, "name": "alice" })).expect("an agent") };
         let image = json!({ "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "references": [] });
         let bob = json!({ "template": "9f2c", "index": 1, "name": "bób" });
-        // Rule 1: another agent's Notes, and who offers is its agent, as the daemon says.
+        // Rule 1: another agent's Notes, and who asks is its agent, as the daemon says.
         let notes = stamped(json!({ "kind": "tool", "tool": { "kind": "dependency", "image": image, "template": "77aa", "owner": { "agent": bob } }, "scope": "s" }));
         let from = super::from(&own, &notes).expect("a Notes");
         assert_eq!((from.template.as_str(), from.index, from.name.as_deref()), ("9f2c", 1, Some("bób")));

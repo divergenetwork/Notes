@@ -17,7 +17,7 @@ use crate::state::{Own, Shared};
 /// What the tool asks of the daemon:
 ///
 /// - **To send a message to the agent it is attached to**, which is
-///   how its agent is told another agent offers it a note or asks it
+///   how its agent is told another agent sends it a note or asks it
 ///   for one. See [`exchange`](crate::exchange).
 /// - **To use the API of dependency tools**, which is how it reaches
 ///   another agent's Notes. The daemon has no narrower reach to give a

@@ -20,12 +20,14 @@ own.
 | `remove_note` | removes the note under a key |
 | `send_note` | sends a copy of a note to another agent, and waits for it to accept |
 | `request_note` | asks another agent for a note, waits for it to accept, and keeps the note |
-| `accept_delivery` | accepts a note another agent is sending |
-| `accept_request` | accepts another agent's request for a note |
+| `list_transfers` | the deliveries and requests that wait on this agent |
+| `accept_transfer` | accepts one: keeps the note sent, or hands over the note asked for |
+| `reject_transfer` | rejects one, and tells the other agent at once |
 
 One agent's Notes reaches another's at its API, through the daemon.
-The other agent is sent a message that says who offers what, and
-nothing is kept or handed over until it accepts. A note from another
+The other agent is sent a message that says who sends or asks for
+which key, and nothing is kept or handed over until it accepts; it may
+reject instead. A note from another
 agent never replaces one, and a key a requested note is on its way to
 is reserved. The [document](Notes/.diverge/DIVERGE.md) says the rest.
 
