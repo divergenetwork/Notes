@@ -19,3 +19,218 @@
 ---
 
 # Notes
+
+The tool an agent keeps notes with, and sends them to other agents
+with. Source:
+[github.com/divergenetwork/Notes](https://github.com/divergenetwork/Notes).
+
+A note is a value, text, under a key. An agent sets, reads, lists and
+removes its own. It **sends** one to another agent, or **requests**
+one of another agent's, and the other agent accepts or lets it pass.
+
+Each agent has a Notes of its own. The image's `scope` is `instance`:
+declared by an agent's image, it is that agent's alone, and so are its
+notes.
+
+## Adding it to your agents
+
+Notes is a dependency tool. Declare the same entry in every agent
+that should exchange notes:
+
+```json
+{
+  "image": { "digest": "sha256:…", "references": [{ "registry": "registry.diverge.network", "name": "diverge/notes" }] },
+  "arguments": {}
+}
+```
+
+- **Arguments:** none, `{}`.
+- **Who can exchange notes:** agents that declare the same entry.
+  Each has its own Notes, and one agent's reaches another's because
+  both are tools of one dependency template. An agent that declares
+  it another way, with another digest or other extras, has a Notes the
+  first does not reach.
+- **It is an agent's, and nothing else.** A standalone tool of this
+  image does not start, and neither does one declared with the scope
+  `template`.
+- **Permissions:** Notes asks for what it needs itself. An agent
+  declares none for it.
+
+## Tools
+
+| tool | what it does |
+|---|---|
+| `set_note` | keeps a value under a key, in place of any there |
+| `get_note` | reads the note under a key |
+| `list_notes` | the notes, by key, without their values |
+| `remove_note` | removes the note under a key |
+| `send_note` | sends a copy of a note to another agent, and waits for it to accept |
+| `request_note` | asks another agent for a note, waits for it to accept, and keeps the note |
+| `accept_delivery` | accepts a note another agent is sending |
+| `accept_request` | accepts another agent's request for a note |
+
+### `set_note`, `get_note`, `list_notes`, `remove_note`
+
+```json
+{ "key": "plan", "value": "Ship on Friday." }
+```
+
+- **A key** is 1 to 200 characters, with no control character in it
+  and no space at either end.
+- **A value** is text, of 262144 bytes at most.
+- **`set_note` replaces** the note under its key, and answers
+  `replaced`, whether one was there.
+- **`get_note`** answers the `key`, the `value`, its `bytes`, when it
+  was `set_at`, and `from`, the agent it came from, where another
+  agent sent it or handed it over.
+- **`list_notes`** takes `prefix`, `after` and `count`, each optional,
+  and answers `notes`, by key, and `more`. It answers 50 where `count`
+  is absent, and 200 at most; `after` the last key answered asks for
+  the next page.
+- **`remove_note`** of a key with no note is an error, and so is
+  `get_note` of one.
+
+### `send_note`
+
+```json
+{ "agent": { "name": "reviewer" }, "key": "plan", "wait_seconds": 600 }
+```
+
+- **`agent`** is the other agent, as `{"name": …}` or as
+  `{"template": …, "index": …}`.
+- **The note is this agent's, under `key`**, and the other agent keeps
+  its copy under the same key. This agent's note stays.
+- **`wait_seconds`** is how long the call waits for the other agent to
+  accept: 300 where absent, from 0 to 3600.
+- **Accepted in that time**, the call answers:
+
+  ```json
+  { "key": "plan", "to": { "template": "9f2c", "index": 1, "name": "reviewer" }, "state": "delivered" }
+  ```
+
+- **Otherwise nothing is delivered**, and the call is an error that
+  says why:
+  - the other agent already has a note under the key. This is rejected
+    at once, and the other agent is told nothing;
+  - the other agent is itself waiting for a note under the key;
+  - the other agent did not accept in the time;
+  - the other agent has no Notes this one reaches.
+
+### `request_note`
+
+```json
+{ "agent": { "template": "9f2c", "index": 1 }, "key": "findings" }
+```
+
+- **The note is the other agent's, under `key`**, and this agent keeps
+  its copy under the same key.
+- **Accepted in `wait_seconds`**, the call answers the note, which is
+  kept:
+
+  ```json
+  { "key": "findings", "from": { "template": "9f2c", "index": 1, "name": "reviewer" }, "value": "The cache is cold.", "bytes": 18, "state": "received" }
+  ```
+
+- **Otherwise nothing is kept**, and the call is an error that says
+  why:
+  - this agent already has a note under the key. Nothing is asked;
+  - the other agent has no note under the key. This is rejected at
+    once, and the other agent is told nothing;
+  - the other agent did not accept in the time;
+  - the other agent has no Notes this one reaches.
+- **While the call waits, the key is reserved.** `set_note` under it,
+  another `request_note` for it and a delivery of it are refused, since
+  the note that comes is to be kept there.
+
+### `accept_delivery` and `accept_request`
+
+```json
+{ "id": 3 }
+```
+
+- **`id`** is the offer's, as [the message](#the-message) that told
+  of it states it.
+- **`accept_delivery`** keeps the note under its key, and answers the
+  `key`, `from`, its `bytes`, and `state` `received`.
+- **`accept_request`** hands the note under the key, as it is at that
+  moment, to the agent that asked, and answers the `key`, `to`, its
+  `bytes`, and `state` `sent`. This agent's note stays.
+- **An offer is checked again as it is accepted.** A delivery of a key
+  this agent has a note under by then is rejected, and nothing is
+  kept. A request for a note this agent removed by then is rejected.
+  The call is an error that says so, and the other agent's call is one
+  too.
+- **Each accepts its own kind**: a delivery's id given to
+  `accept_request` is an error, and the offer stands.
+- **Nothing refuses an offer.** One that is not accepted in its time is
+  gone, and the other agent's call says it was not accepted.
+
+## The message
+
+When another agent sends this agent a note, or asks it for one, this
+agent's own Notes sends it a chat message: one line of JSON between
+two tags. It says who offers what, and never the value.
+
+```text
+<Notes>
+{"type":"delivery","id":3,"from":{"template":"9f2c","index":0,"name":"planner"},"key":"plan","bytes":15,"seconds":300,"accept_with":"accept_delivery"}
+</Notes>
+```
+
+```text
+<Notes>
+{"type":"request","id":4,"from":{"template":"9f2c","index":0,"name":"planner"},"key":"findings","seconds":300,"accept_with":"accept_request"}
+</Notes>
+```
+
+- **`from`** is the other agent, as the daemon attests the Notes that
+  called, and never as that Notes says.
+- **`seconds`** is how long the other agent waits.
+- **`bytes`** is the size of the value a delivery would keep.
+- **An agent that is not running is started by it**, as by any
+  message.
+- **An agent that cannot be sent the message is offered nothing**: the
+  offer is rejected.
+
+## What an offer is
+
+- **It is in memory, and nowhere else.** The other agent's call is an
+  open request to this agent's Notes for as long as the offer stands,
+  which holds both containers up. A container that stops ends every
+  offer made to it and by it.
+- **Its id counts up from 0** for as long as the container lives, and
+  names nothing once the offer is accepted or gone.
+- **Nothing is kept or handed over before it is accepted.** A
+  delivery's value waits in the receiving Notes' memory, and is
+  written when the agent accepts.
+- **A note from another agent never replaces one.**
+
+## What it keeps
+
+The agent's notes, in the instance's database, each with its key, its
+value, when it was set, and the agent it came from. They go with the
+agent.
+
+## What it needs
+
+128 MiB of memory and 1 GiB of disk, and no network.
+
+Of the daemon, two grants:
+
+```json
+{ "agents": { "actions": ["message"], "within": "attached" } }
+{ "dependency_tools": { "actions": ["api"], "within": "any" } }
+```
+
+The second reaches every dependency tool's API, because the daemon has
+no narrower reach to give a tool: `attached` and `self`, held by a
+tool, reach no other tool. The program uses it for one thing, the tool
+of its own dependency template that the named agent owns.
+
+## Not verified
+
+The tool's tests play the daemon's part with a fake, which hands one
+Notes' offer to another's in one process. Nothing here has been run
+against a daemon: that one Notes reaches another's API through it,
+that the daemon's stamp names the calling Notes as read here, and that
+the message reaches the agent, are read from the SDK and not observed.
