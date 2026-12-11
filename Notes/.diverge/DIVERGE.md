@@ -40,6 +40,8 @@ that should exchange notes:
 ```json
 {
   "image": { "digest": "sha256:…", "references": [{ "registry": "registry.diverge.network", "name": "diverge/notes" }] },
+  "extra_memory": 0,
+  "extra_disk": 0,
   "arguments": {}
 }
 ```
@@ -48,8 +50,8 @@ that should exchange notes:
 - **Who can exchange notes:** agents that declare the same entry.
   Each has its own Notes, and one agent's reaches another's because
   both are tools of one dependency template. An agent that declares
-  it another way, with another digest or other extras, has a Notes the
-  first does not reach.
+  it another way, with another digest, more memory or more disk, has a
+  Notes the first does not reach.
 - **It is an agent's, and nothing else.** A standalone tool of this
   image does not start, and neither does one declared with the scope
   `template`.
