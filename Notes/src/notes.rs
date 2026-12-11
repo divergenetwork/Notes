@@ -12,6 +12,7 @@
 
 use serde_json::{Value, json};
 
+use crate::page::{self, Asked};
 use crate::state::Shared;
 use crate::store;
 
@@ -20,12 +21,6 @@ pub const KEY: usize = 200;
 
 /// How many bytes a value is at most: rule 2.
 pub const VALUE: usize = 256 * 1024;
-
-/// How many notes a list answers where it does not say.
-pub const LISTED: u64 = 50;
-
-/// How many notes a list answers at most.
-pub const MOST: u64 = 200;
 
 /// Whether `key` is one: rule 1.
 pub fn key(key: &str) -> Result<(), String> {
@@ -78,20 +73,13 @@ pub async fn get(state: &Shared, at: String) -> Result<Value, String> {
     Ok(stated)
 }
 
-/// The notes, by key, without their values: those whose key begins
-/// with `prefix` and comes after `after`, `count` of them at most.
-pub async fn list(state: &Shared, prefix: Option<String>, after: Option<String>, count: Option<u64>) -> Result<Value, String> {
-    let count = match count.unwrap_or(LISTED) {
-        0 => return Err("`count` is at least 1".to_string()),
-        count if count > MOST => return Err(format!("`count` is at most {MOST}, and {count} was asked for: `after` asks for the notes that follow a key")),
-        count => count,
-    };
+/// A page of the notes, by key, without their values: see
+/// [`page`](crate::page).
+pub async fn list(state: &Shared, asked: Asked<'_>) -> Result<Value, String> {
     let instance = state.store.instance(&state.client).await?;
-    // One more than is answered, to know there are more.
-    let mut listed = store::list(instance, prefix.as_deref().filter(|prefix| !prefix.is_empty()), after.as_deref(), count + 1).await?;
-    let more = listed.len() as u64 > count;
-    listed.truncate(count as usize);
-    Ok(json!({ "notes": listed.iter().map(stated).collect::<Vec<_>>(), "more": more }))
+    let listed = store::list(instance).await?;
+    let (listed, more_before, more_after) = page::cut(listed, asked, |sorted, cursor| page::by_key(sorted, cursor, |listed| listed.key.as_str()))?;
+    Ok(page::answered("notes", listed.iter().map(stated).collect(), more_before, more_after))
 }
 
 /// Remove the note under `at`.
@@ -139,13 +127,14 @@ mod tests {
                 set(&alice, at.to_string(), at.to_string()).await.expect("set");
             }
             let keys = |listed: Value| listed["notes"].as_array().expect("notes").iter().map(|note| note["key"].as_str().expect("a key").to_string()).collect::<Vec<_>>();
-            let all = list(&alice, None, None, None).await.expect("listed");
-            assert_eq!((keys(all.clone()), &all["more"], all["notes"][0].get("value")), (vec!["a/1".to_string(), "a/2".to_string(), "b".to_string(), "plan".to_string()], &json!(false), None));
-            let page = list(&alice, Some("a/".to_string()), None, Some(1)).await.expect("listed");
-            assert_eq!((keys(page.clone()), &page["more"]), (vec!["a/1".to_string()], &json!(true)));
-            let next = list(&alice, Some("a/".to_string()), Some("a/1".to_string()), Some(1)).await.expect("listed");
-            assert_eq!((keys(next.clone()), &next["more"]), (vec!["a/2".to_string()], &json!(false)));
-            assert!(list(&alice, None, None, Some(0)).await.is_err() && list(&alice, None, None, Some(MOST + 1)).await.is_err());
+            let all = list(&alice, Asked::default()).await.expect("listed");
+            assert_eq!((keys(all.clone()), &all["more_before"], &all["more_after"], all["notes"][0].get("value")), (vec!["a/1".to_string(), "a/2".to_string(), "b".to_string(), "plan".to_string()], &json!(false), &json!(false), None));
+            // The page after a key, and the page that ends just before one.
+            let next = list(&alice, Asked { after: Some("a/1"), count: Some(2), ..Asked::default() }).await.expect("listed");
+            assert_eq!((keys(next.clone()), &next["more_before"], &next["more_after"]), (vec!["a/2".to_string(), "b".to_string()], &json!(true), &json!(true)));
+            let last = list(&alice, Asked { before: Some("plan"), count: Some(2), ..Asked::default() }).await.expect("listed");
+            assert_eq!((keys(last.clone()), &last["more_before"], &last["more_after"]), (vec!["a/2".to_string(), "b".to_string()], &json!(true), &json!(true)));
+            assert!(list(&alice, Asked { count: Some(0), ..Asked::default() }).await.is_err());
             assert_eq!(remove(&alice, "plan".to_string()).await, Ok(json!({ "key": "plan", "removed": true })));
             assert!(remove(&alice, "plan".to_string()).await.expect_err("nothing").contains("no note under `plan`"));
             assert!(set(&alice, " plan".to_string(), "x".to_string()).await.is_err());

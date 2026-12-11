@@ -26,6 +26,7 @@ mod daemon;
 mod exchange;
 mod mcp;
 mod notes;
+mod page;
 mod peers;
 mod register;
 mod state;

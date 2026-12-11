@@ -129,16 +129,10 @@ pub async fn has(instance: &PgPool, key: &str) -> Result<bool, String> {
     Ok(sqlx::query("select 1 from notes where key = $1").bind(key).fetch_optional(instance).await.map_err(failed)?.is_some())
 }
 
-/// Up to `count` notes, by key: those whose key begins with `prefix`,
-/// where one is given, and comes after `after`, where one is.
-pub async fn list(instance: &PgPool, prefix: Option<&str>, after: Option<&str>, count: u64) -> Result<Vec<Listed>, String> {
-    let rows = sqlx::query("select key, octet_length(value) as bytes, set_at, received_from from notes where ($1::text is null or starts_with(key, $1)) and ($2::text is null or key > $2) order by key limit $3")
-        .bind(prefix)
-        .bind(after)
-        .bind(i64::try_from(count).unwrap_or(i64::MAX))
-        .fetch_all(instance)
-        .await
-        .map_err(failed)?;
+/// Every note, without its value, by key: in the order of the keys'
+/// bytes, which is the order a page of them is cut by.
+pub async fn list(instance: &PgPool) -> Result<Vec<Listed>, String> {
+    let rows = sqlx::query(r#"select key, octet_length(value) as bytes, set_at, received_from from notes order by key collate "C""#).fetch_all(instance).await.map_err(failed)?;
     rows.iter().map(listed).collect()
 }
 
@@ -191,15 +185,16 @@ mod tests {
             // Setting what was received makes it the agent's own.
             assert_eq!(set(instance, "findings/one", "mine now").await, Ok(true));
             assert_eq!(get(instance, "findings/one").await.expect("read").expect("there").listed.from, None);
-            // By key, by prefix, a page at a time; and kept from one start to the next.
-            set(instance, "findings/two", "2").await.expect("set");
+            // By key, in the order of the keys' bytes; and kept from one start to the next.
+            for key in ["findings/two", "Zebra", "émile"] {
+                set(instance, key, "2").await.expect("set");
+            }
             let again = Store::at(url);
             let instance = again.instance(&client).await.expect("the database");
-            let keys = |listed: Result<Vec<Listed>, String>| listed.expect("listed").into_iter().map(|listed| listed.key).collect::<Vec<_>>();
-            assert_eq!(keys(list(instance, None, None, 50).await), ["findings/one", "findings/two", "plan"]);
-            assert_eq!(keys(list(instance, Some("findings/"), None, 50).await), ["findings/one", "findings/two"]);
-            assert_eq!(keys(list(instance, None, Some("findings/one"), 1).await), ["findings/two"]);
-            assert_eq!(keys(list(instance, Some("100%_"), None, 50).await), Vec::<String>::new());
+            let mut keys: Vec<String> = list(instance).await.expect("listed").into_iter().map(|listed| listed.key).collect();
+            assert_eq!(keys, ["Zebra", "findings/one", "findings/two", "plan", "émile"]);
+            keys.sort();
+            assert_eq!(keys, ["Zebra", "findings/one", "findings/two", "plan", "émile"]);
             assert_eq!((remove(instance, "plan").await, remove(instance, "plan").await), (Ok(true), Ok(false)));
         });
     }

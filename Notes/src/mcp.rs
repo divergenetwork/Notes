@@ -16,6 +16,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::NAME;
+use crate::page::Asked;
 use crate::state::Shared;
 use crate::{exchange, notes};
 
@@ -53,16 +54,16 @@ pub struct Key {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListNotes {
-    /// Only the notes whose key begins with this. Absent, every note.
-    #[serde(default)]
-    pub prefix: Option<String>,
-    /// Only the notes whose key comes after this one: the last key of
-    /// the page before.
+    /// List only the notes after this one, by its key. The last `key`
+    /// of one answer, to have the next page.
     #[serde(default)]
     pub after: Option<String>,
-    /// How many notes to answer at most: 50 where absent, 200 at most.
+    /// List only the notes before this one, by its key. Alone, it asks
+    /// for the page that ends just before it.
     #[serde(default)]
-    #[schemars(range(min = 1, max = 200))]
+    pub before: Option<String>,
+    /// How many to answer at most. Absent, 50.
+    #[serde(default)]
     pub count: Option<u64>,
 }
 
@@ -104,8 +105,8 @@ pub fn all() -> Vec<Tool> {
         tool::<Key>("get_note", "Read the note under `key`. Answers its `key`, its `value`, its `bytes`, when it was `set_at`, and `from`, the agent it came from, where another agent sent or handed it over. A key with no note is an error."),
         tool::<ListNotes>(
             "list_notes",
-            "This agent's notes, as `notes`, by key, without their values: each with its `key`, its `bytes`, when it was `set_at`, and `from` where it came from another agent. `prefix` keeps to the keys that begin with it. \
-             `count` is how many to answer at most, 50 where absent and 200 at most. `more` says there are more: ask again with `after` the last `key` answered.",
+            "This agent's notes, as `notes`, by key, without their values: each with its `key`, its `bytes`, when it was `set_at`, and `from` where it came from another agent. \
+             `count` is how many to answer at most, 50 where absent. `more_after` says there are more: ask again with `after` the last `key` answered. `before` asks for the page that ends just before a key, and `more_before` says there are notes before the page.",
         ),
         tool::<Key>("remove_note", "Remove the note under `key`. Answers the `key` and `removed`. A key with no note is an error."),
         tool::<Offer>(
@@ -154,8 +155,8 @@ async fn answer(state: &Shared, name: &str, arguments: JsonObject) -> Result<Val
         }
         "get_note" => notes::get(state, parameters::<Key>(arguments)?.key).await,
         "list_notes" => {
-            let ListNotes { prefix, after, count } = parameters(arguments)?;
-            notes::list(state, prefix, after, count).await
+            let ListNotes { after, before, count } = parameters(arguments)?;
+            notes::list(state, Asked { after: after.as_deref(), before: before.as_deref(), count }).await
         }
         "remove_note" => notes::remove(state, parameters::<Key>(arguments)?.key).await,
         "send_note" => {
@@ -254,7 +255,8 @@ mod tests {
                 ("set_note", json!({ "key": "plan" })),
                 ("set_note", json!({ "key": "", "value": "x" })),
                 ("get_note", json!({})),
-                ("list_notes", json!({ "count": 201 })),
+                ("list_notes", json!({ "count": 0 })),
+                ("list_notes", json!({ "prefix": "a/" })),
                 ("send_note", json!({ "agent": "bob", "key": "plan" })),
                 ("send_note", json!({ "agent": { "name": "bob" }, "key": "plan", "wait_seconds": 3601 })),
                 ("request_note", json!({ "agent": { "name": "bob", "index": 1 }, "key": "plan" })),

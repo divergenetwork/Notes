@@ -85,10 +85,11 @@ that should exchange notes:
 - **`get_note`** answers the `key`, the `value`, its `bytes`, when it
   was `set_at`, and `from`, the agent it came from, where another
   agent sent it or handed it over.
-- **`list_notes`** takes `prefix`, `after` and `count`, each optional,
-  and answers `notes`, by key, and `more`. It answers 50 where `count`
-  is absent, and 200 at most; `after` the last key answered asks for
-  the next page.
+- **`list_notes`** takes `after`, `before` and `count`, each optional,
+  and answers `notes`, by key, with `more_before` and `more_after`. It
+  answers 50 where `count` is absent. `after` the last key answered
+  asks for the next page, and `before` alone asks for the page that
+  ends just before a key.
 - **`remove_note`** of a key with no note is an error, and so is
   `get_note` of one.
 
