@@ -1,0 +1,27 @@
+# The image `notes`: the tool an agent keeps notes with, and hands
+# them to other agents with.
+[package]
+name = "notes"
+publish = false
+# The image's version: what a release tags it with.
+version = "1.0.0"
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "notes"
+path = "src/main.rs"
+
+[dependencies]
+diverge-sdk = { workspace = true }
+axum = { workspace = true }
+chrono = { workspace = true }
+futures-util = { workspace = true }
+rmcp = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true, features = ["macros", "time"] }

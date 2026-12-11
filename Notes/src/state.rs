@@ -1,0 +1,62 @@
+//! What every door of the program shares.
+
+use std::sync::{Arc, OnceLock};
+
+use diverge_sdk::container_proxy::inside::Client;
+use diverge_sdk::daemon::key;
+
+use crate::exchange::Exchange;
+use crate::peers::Peers;
+use crate::store::Store;
+
+/// What a Notes is told of itself at its registration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Own {
+    /// Its dependency template, by id: the one every agent's Notes of
+    /// this kind is a tool of.
+    pub template: String,
+    /// The agent it is of: the one whose notes these are.
+    pub agent: key::Agent,
+}
+
+/// The container's own: its client of the proxy beside it, the daemon
+/// it reaches other agents' Notes and its own agent through, its
+/// database, and the offers made to its agent.
+#[derive(Default)]
+pub struct State {
+    /// The proxy, as one client: the daemon and Postgres.
+    pub client: Client,
+    /// Other agents' Notes, and this one's agent.
+    pub peers: Peers,
+    /// The notes.
+    pub store: Store,
+    /// What this Notes is, once it is registered.
+    pub own: OnceLock<Own>,
+    /// The offers made to this agent, and the keys reserved.
+    pub exchange: Exchange,
+}
+
+impl State {
+    /// What this Notes is. Before its registration, nothing is.
+    pub fn own(&self) -> Result<&Own, String> {
+        self.own.get().ok_or_else(|| "this Notes is not registered yet".to_string())
+    }
+}
+
+/// The state, shared.
+pub type Shared = Arc<State>;
+
+/// The Notes of an agent named `name`, for a test: its daemon is
+/// `fake`, which is told of it, and its database is a new one. Every
+/// agent is of one template, `alice` its first and any other its
+/// second. Nothing without `NOTES_TEST_POSTGRES`: see
+/// [`fresh`](crate::store::fresh).
+#[cfg(test)]
+pub async fn faked(fake: &Arc<crate::peers::fake::Fake>, name: &str, what: &str) -> Option<Shared> {
+    let url = crate::store::fresh(&format!("{what}_{name}")).await?;
+    let agent: key::Agent = serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": u64::from(name != "alice"), "name": name })).expect("an agent");
+    let state = Arc::new(State { peers: Peers::of(fake.clone()), store: Store::at(url), ..State::default() });
+    state.own.set(Own { template: "77aa".to_string(), agent }).expect("set once");
+    fake.notes.lock().expect("the fake").push(Arc::downgrade(&state));
+    Some(state)
+}

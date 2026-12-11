@@ -1,0 +1,23 @@
+# Notes: a tool an agent keeps notes with, by key, and hands them to
+# other agents with. Its one member is its image.
+[workspace]
+resolver = "3"
+members = ["Notes"]
+
+[workspace.package]
+edition = "2024"
+authors = ["Ronald Lewis Riggles III"]
+license = "MIT"
+repository = "https://github.com/divergenetwork/Notes"
+
+[workspace.dependencies]
+diverge-sdk = { version = "1.0.3" }
+axum = { version = "0.8.9" }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+rmcp = { version = "3.11.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
+schemars = { version = "1.2.3" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "json"] }
+tokio = { version = "1.54.1", default-features = false, features = ["net", "rt-multi-thread", "sync"] }
