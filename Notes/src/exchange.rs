@@ -22,9 +22,10 @@
 //!    make another request for it, or take a delivery of it: the note
 //!    that comes would have nowhere to go.
 //! 5. **The other agent is told, and decides.** Its own Notes sends it
-//!    a message, [`notice`], which says who sends or asks for which
-//!    key, and carries no value. Nothing is kept or handed over until
-//!    it accepts, with a tool; and it may reject, with another.
+//!    a message, [`notice`], which says only how many transfers wait
+//!    on it: what they are, and who asks, it reads by listing them.
+//!    Nothing is kept or handed over until it accepts, with a tool;
+//!    and it may reject, with another.
 //! 6. **A transfer that is not decided in its time is gone.** Nothing
 //!    was kept, and nothing was handed over. So is one whose asker
 //!    stopped waiting.
@@ -36,18 +37,25 @@
 //!    lives.
 //! 9. **At most [`MOST`] wait on one agent at once.** One more is
 //!    rejected at once.
+//! 10. **A transfer may be asked of an agent on another daemon**, by a
+//!     route of daemons, a `relay`. It is the same transfer. What
+//!     differs is how far each side knows the other: the agent it is
+//!     asked of is shown the account it came as, which its daemon
+//!     attests, and the agent that asks only as the request says. See
+//!     [`Party`].
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use diverge_sdk::daemon::{key, reference};
+use diverge_sdk::shared::relay::Relay;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use crate::notes;
-use crate::peers::{Outcome, Transfer};
+use crate::peers::{Outcome, Party, Transfer};
 use crate::state::Shared;
 use crate::store;
 
@@ -60,8 +68,8 @@ pub const REASON: usize = 500;
 /// A transfer another agent asked for, which this tool's agent has yet
 /// to decide: rule 5.
 struct Pending {
-    /// The agent that asked for it.
-    from: key::Agent,
+    /// Who asked for it.
+    from: Party,
     /// What it is.
     transfer: Transfer,
     /// When its time runs out.
@@ -137,19 +145,18 @@ fn kind(transfer: &Transfer) -> &'static str {
 }
 
 /// What this tool's agent is sent, as a message, where another agent
-/// asks a transfer of it: rule 5. It says the transfer and not the
-/// value.
-pub fn notice(id: u64, from: &key::Agent, transfer: &Transfer, limit: Duration) -> String {
-    let said = match transfer {
-        Transfer::Delivery { key, value } => json!({ "type": "delivery", "id": id, "from": from, "key": key, "bytes": value.len(), "seconds": limit.as_secs(), "accept_with": "accept_transfer", "reject_with": "reject_transfer" }),
-        Transfer::Request { key } => json!({ "type": "request", "id": id, "from": from, "key": key, "seconds": limit.as_secs(), "accept_with": "accept_transfer", "reject_with": "reject_transfer" }),
-    };
-    format!("<Notes>\n{said}\n</Notes>")
+/// asks a transfer of it: rule 5. It says how many wait on it,
+/// `waiting`, and nothing of any of them.
+pub fn notice(waiting: usize) -> String {
+    match waiting {
+        1 => "<Notes>\nYou have 1 transfer waiting\n</Notes>".to_string(),
+        waiting => format!("<Notes>\nYou have {waiting} transfers waiting\n</Notes>"),
+    }
 }
 
 /// A transfer `from` another agent, asked of this tool's: what becomes
 /// of it, within `limit`. Rules 2, 3, 5, 6 and 9.
-pub async fn asked(state: &Shared, from: key::Agent, transfer: Transfer, limit: Duration) -> Outcome {
+pub async fn asked(state: &Shared, from: Party, transfer: Transfer, limit: Duration) -> Outcome {
     let rejected = |why: String| Outcome::Rejected { why };
     let own = match state.own() {
         Ok(own) => own,
@@ -194,9 +201,8 @@ pub async fn asked(state: &Shared, from: key::Agent, transfer: Transfer, limit: 
         }
         let id = inner.next;
         inner.next += 1;
-        let told = notice(id, &from, &transfer, limit);
         inner.pending.insert(id, Pending { from, transfer, until: Instant::now() + limit, decide });
-        (id, told)
+        (id, notice(inner.pending.len()))
     };
     let _standing = Standing { state: state.clone(), id };
     if let Err(why) = state.peers.tell(&state.client, &own.agent, told).await {
@@ -333,29 +339,37 @@ fn expired(limit: Duration) -> String {
     format!("the other agent did not accept in {} seconds, and the transfer is withdrawn", limit.as_secs())
 }
 
-/// Send the note under `key` to the agent `to`, and wait `limit` for it
-/// to be accepted: rules 1, 2 and 6. The note stays this agent's too.
-pub async fn send(state: &Shared, to: reference::Agent, key: String, limit: Duration) -> Result<Value, String> {
-    let own = state.own()?;
+/// A route, where it names a daemon: one that names none is no route.
+fn route(relay: Option<Relay>) -> Option<Relay> {
+    relay.filter(|relay| !relay.0.is_empty())
+}
+
+/// Send the note under `key` to the agent `to`, through `relay` where
+/// there is one, and wait `limit` for it to be accepted: rules 1, 2, 6
+/// and 10. The note stays this agent's too.
+pub async fn send(state: &Shared, to: reference::Agent, relay: Option<Relay>, key: String, limit: Duration) -> Result<Value, String> {
+    let (own, relay) = (state.own()?, route(relay));
     notes::key(&key)?;
-    if myself(&own.agent, &to) {
+    // On another daemon, an agent of the same name is another agent.
+    if relay.is_none() && myself(&own.agent, &to) {
         return Err("a note is sent to another agent, and that is this one".to_string());
     }
     let instance = state.store.instance(&state.client).await?;
     let note = store::get(instance, &key).await?.ok_or_else(|| format!("you have no note under `{key}` to send"))?;
-    match state.peers.transfer(&state.client, own, &to, &Transfer::Delivery { key: key.clone(), value: note.value }, limit).await? {
-        Outcome::Accepted { agent, .. } => Ok(json!({ "key": key, "to": agent, "state": "delivered" })),
+    match state.peers.transfer(&state.client, own, &to, relay.as_ref(), &Transfer::Delivery { key: key.clone(), value: note.value }, limit).await? {
+        Outcome::Accepted { agent, .. } => Ok(json!({ "key": key, "to": Party::reached(agent, relay), "state": "delivered" })),
         Outcome::Rejected { why } => Err(format!("the note under `{key}` was not delivered: {why}")),
         Outcome::Expired => Err(format!("the note under `{key}` was not delivered: {}", expired(limit))),
     }
 }
 
-/// Ask the agent `from` for its note under `key`, wait `limit` for it
-/// to accept, and keep the note under that key: rules 1 to 4 and 6.
-pub async fn request(state: &Shared, from: reference::Agent, key: String, limit: Duration) -> Result<Value, String> {
-    let own = state.own()?;
+/// Ask the agent `from`, through `relay` where there is one, for its
+/// note under `key`, wait `limit` for it to accept, and keep the note
+/// under that key: rules 1 to 4, 6 and 10.
+pub async fn request(state: &Shared, from: reference::Agent, relay: Option<Relay>, key: String, limit: Duration) -> Result<Value, String> {
+    let (own, relay) = (state.own()?, route(relay));
     notes::key(&key)?;
-    if myself(&own.agent, &from) {
+    if relay.is_none() && myself(&own.agent, &from) {
         return Err("a note is requested of another agent, and that is this one".to_string());
     }
     // Rule 4, from before the key is looked at until the note is kept.
@@ -365,13 +379,14 @@ pub async fn request(state: &Shared, from: reference::Agent, key: String, limit:
     if store::has(instance, &key).await? {
         return Err(format!("you already have a note under `{key}`, and a requested note is kept under its key: `remove_note` yours first"));
     }
-    match state.peers.transfer(&state.client, own, &from, &Transfer::Request { key: key.clone() }, limit).await? {
+    match state.peers.transfer(&state.client, own, &from, relay.as_ref(), &Transfer::Request { key: key.clone() }, limit).await? {
         Outcome::Accepted { agent, value: Some(value) } => {
             notes::value(&value).map_err(|why| format!("the note that came for `{key}` was not kept: {why}"))?;
-            if !store::receive(instance, &key, &value, &agent).await? {
+            let from = Party::reached(agent, relay);
+            if !store::receive(instance, &key, &value, &from).await? {
                 return Err(format!("the note came, and you have a note under `{key}` now, so it was not kept"));
             }
-            Ok(json!({ "key": key, "from": agent, "value": value, "bytes": value.len(), "state": "received" }))
+            Ok(json!({ "key": key, "from": from, "value": value, "bytes": value.len(), "state": "received" }))
         }
         Outcome::Accepted { value: None, .. } => Err(format!("the request for `{key}` was accepted, and no note came with it")),
         Outcome::Rejected { why } => Err(format!("the request for `{key}` was rejected: {why}")),
@@ -398,19 +413,18 @@ mod tests {
         reference::Agent::Name { name: name.to_string() }
     }
 
-    /// The `at`th thing any agent was told, once it was: whom, and the
-    /// JSON between the tags.
-    async fn told(fake: &Fake, at: usize) -> (key::Agent, Value) {
+    /// The `at`th thing any agent was told, once it was: whom, and what.
+    async fn told(fake: &Fake, at: usize) -> (Option<String>, String) {
         for _ in 0..400 {
             if let Some((agent, text)) = fake.told.lock().expect("the fake").get(at).cloned() {
-                let said = text.strip_prefix("<Notes>\n").and_then(|text| text.strip_suffix("\n</Notes>")).expect("the tags, each on a line of its own");
-                assert!(!said.contains('\n'));
-                return (agent, serde_json::from_str(said).expect("JSON"));
+                return (agent.name, text);
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("nobody was told a thing number {at}");
     }
+
+    const ONE: &str = "<Notes>\nYou have 1 transfer waiting\n</Notes>";
 
     async fn value(state: &Shared, key: &str) -> Option<String> {
         store::get(state.store.instance(&state.client).await.expect("the database"), key).await.expect("read").map(|note| note.value)
@@ -435,32 +449,30 @@ mod tests {
             assert_eq!(waiting(&bob), json!([]));
             let sending = tokio::spawn({
                 let alice = alice.clone();
-                async move { send(&alice, named("bob"), "plan".to_string(), LONG).await }
+                async move { send(&alice, named("bob"), None, "plan".to_string(), LONG).await }
             });
-            // Rule 5: bob is told who sends which key, and not the value; and nothing is kept yet.
-            let (agent, said) = told(&fake, 0).await;
-            assert_eq!(agent.name.as_deref(), Some("bob"));
-            assert_eq!(said, json!({ "type": "delivery", "id": 0, "from": { "template": "9f2c", "index": 0, "name": "alice" }, "key": "plan", "bytes": 14, "seconds": 30, "accept_with": "accept_transfer", "reject_with": "reject_transfer" }));
+            // Rule 5: bob is told that a transfer waits, and nothing of it; and nothing is kept yet.
+            assert_eq!(told(&fake, 0).await, (Some("bob".to_string()), ONE.to_string()));
             assert_eq!(value(&bob, "plan").await, None);
-            // It waits on bob, and on nobody else.
-            assert_eq!(waiting(&bob), json!([{ "id": 0, "type": "delivery", "from": { "template": "9f2c", "index": 0, "name": "alice" }, "key": "plan", "bytes": 14 }]));
+            // What it is, and who asks, bob reads by listing; and it waits on nobody else.
+            assert_eq!(waiting(&bob), json!([{ "id": 0, "type": "delivery", "from": { "agent": { "template": "9f2c", "index": 0, "name": "alice" } }, "key": "plan", "bytes": 14 }]));
             assert_eq!(waiting(&alice), json!([]));
             // Accepted, it is kept under its key, and the sender is told.
-            assert_eq!(accept(&bob, 0).await, Ok(json!({ "id": 0, "type": "delivery", "key": "plan", "from": { "template": "9f2c", "index": 0, "name": "alice" }, "bytes": 14, "state": "received" })));
-            assert_eq!(sending.await.expect("sent"), Ok(json!({ "key": "plan", "to": { "template": "9f2c", "index": 1, "name": "bob" }, "state": "delivered" })));
+            assert_eq!(accept(&bob, 0).await, Ok(json!({ "id": 0, "type": "delivery", "key": "plan", "from": { "agent": { "template": "9f2c", "index": 0, "name": "alice" } }, "bytes": 14, "state": "received" })));
+            assert_eq!(sending.await.expect("sent"), Ok(json!({ "key": "plan", "to": { "agent": { "template": "9f2c", "index": 1, "name": "bob" } }, "state": "delivered" })));
             assert_eq!((value(&bob, "plan").await.as_deref(), value(&alice, "plan").await.as_deref()), (Some("ship on Friday"), Some("ship on Friday")));
             // Once: it waits no longer, and is neither accepted nor rejected again.
             assert_eq!(waiting(&bob), json!([]));
             assert!(accept(&bob, 0).await.expect_err("gone").contains("no transfer has id 0"));
             assert!(reject(&bob, 0, None).await.expect_err("gone").contains("no transfer has id 0"));
             // Rule 2: bob has a note under the key now, so a second delivery is rejected at once, and bob is told nothing.
-            assert!(send(&alice, named("bob"), "plan".to_string(), LONG).await.expect_err("rejected").contains("already has a note under `plan`"));
+            assert!(send(&alice, named("bob"), None, "plan".to_string(), LONG).await.expect_err("rejected").contains("already has a note under `plan`"));
             assert_eq!(fake.told.lock().expect("the fake").len(), 1);
             // What is not there is not sent, and nobody sends to itself, or to nobody.
-            assert!(send(&alice, named("bob"), "none".to_string(), LONG).await.expect_err("nothing").contains("no note under `none`"));
-            assert!(send(&alice, named("alice"), "plan".to_string(), LONG).await.expect_err("itself").contains("this one"));
-            assert!(send(&alice, reference::Agent::TemplateIndex { template: "9f2c".to_string(), index: 0 }, "plan".to_string(), LONG).await.is_err());
-            assert!(send(&alice, named("carol"), "plan".to_string(), LONG).await.expect_err("nobody").contains("no Notes"));
+            assert!(send(&alice, named("bob"), None, "none".to_string(), LONG).await.expect_err("nothing").contains("no note under `none`"));
+            assert!(send(&alice, named("alice"), None, "plan".to_string(), LONG).await.expect_err("itself").contains("this one"));
+            assert!(send(&alice, reference::Agent::TemplateIndex { template: "9f2c".to_string(), index: 0 }, None, "plan".to_string(), LONG).await.is_err());
+            assert!(send(&alice, named("carol"), None, "plan".to_string(), LONG).await.expect_err("nobody").contains("no Notes"));
         });
     }
 
@@ -470,30 +482,28 @@ mod tests {
             let fake = Arc::new(Fake::default());
             let (Some(alice), Some(bob)) = (faked(&fake, "alice", "asked").await, faked(&fake, "bob", "asked").await) else { return };
             // Rule 3: a request for what is not there is rejected at once.
-            assert!(request(&alice, named("bob"), "findings".to_string(), LONG).await.expect_err("rejected").contains("has no note under `findings`"));
+            assert!(request(&alice, named("bob"), None, "findings".to_string(), LONG).await.expect_err("rejected").contains("has no note under `findings`"));
             assert!(fake.told.lock().expect("the fake").is_empty());
             notes::set(&bob, "findings".to_string(), "the cache is cold".to_string()).await.expect("set");
             let asking = tokio::spawn({
                 let alice = alice.clone();
-                async move { request(&alice, named("bob"), "findings".to_string(), LONG).await }
+                async move { request(&alice, named("bob"), None, "findings".to_string(), LONG).await }
             });
-            let (agent, said) = told(&fake, 0).await;
-            assert_eq!(agent.name.as_deref(), Some("bob"));
-            assert_eq!(said, json!({ "type": "request", "id": 0, "from": { "template": "9f2c", "index": 0, "name": "alice" }, "key": "findings", "seconds": 30, "accept_with": "accept_transfer", "reject_with": "reject_transfer" }));
-            assert_eq!(waiting(&bob), json!([{ "id": 0, "type": "request", "from": { "template": "9f2c", "index": 0, "name": "alice" }, "key": "findings" }]));
+            assert_eq!(told(&fake, 0).await, (Some("bob".to_string()), ONE.to_string()));
+            assert_eq!(waiting(&bob), json!([{ "id": 0, "type": "request", "from": { "agent": { "template": "9f2c", "index": 0, "name": "alice" } }, "key": "findings" }]));
             // Rule 4: while it is outgoing, nothing else comes to the key.
             assert!(notes::set(&alice, "findings".to_string(), "mine".to_string()).await.expect_err("reserved").contains("on its way"));
-            assert!(request(&alice, named("bob"), "findings".to_string(), LONG).await.expect_err("reserved").contains("a request for it is outgoing"));
-            assert!(send(&bob, named("alice"), "findings".to_string(), LONG).await.expect_err("reserved").contains("is waiting for a note under `findings` already"));
+            assert!(request(&alice, named("bob"), None, "findings".to_string(), LONG).await.expect_err("reserved").contains("a request for it is outgoing"));
+            assert!(send(&bob, named("alice"), None, "findings".to_string(), LONG).await.expect_err("reserved").contains("is waiting for a note under `findings` already"));
             assert_eq!(fake.told.lock().expect("the fake").len(), 1);
             // Accepted, the note as it is then is handed over, and kept by the one that asked.
             notes::set(&bob, "findings".to_string(), "the cache is warm".to_string()).await.expect("set");
-            assert_eq!(accept(&bob, 0).await, Ok(json!({ "id": 0, "type": "request", "key": "findings", "to": { "template": "9f2c", "index": 0, "name": "alice" }, "bytes": 17, "state": "sent" })));
-            assert_eq!(asking.await.expect("asked"), Ok(json!({ "key": "findings", "from": { "template": "9f2c", "index": 1, "name": "bob" }, "value": "the cache is warm", "bytes": 17, "state": "received" })));
+            assert_eq!(accept(&bob, 0).await, Ok(json!({ "id": 0, "type": "request", "key": "findings", "to": { "agent": { "template": "9f2c", "index": 0, "name": "alice" } }, "bytes": 17, "state": "sent" })));
+            assert_eq!(asking.await.expect("asked"), Ok(json!({ "key": "findings", "from": { "agent": { "template": "9f2c", "index": 1, "name": "bob" } }, "value": "the cache is warm", "bytes": 17, "state": "received" })));
             assert_eq!(value(&alice, "findings").await.as_deref(), Some("the cache is warm"));
             // The key is reserved no longer; and it has a note, so another request is never made.
             assert!(!alice.exchange.reserved("findings"));
-            assert!(request(&alice, named("bob"), "findings".to_string(), LONG).await.expect_err("has one").contains("you already have a note under `findings`"));
+            assert!(request(&alice, named("bob"), None, "findings".to_string(), LONG).await.expect_err("has one").contains("you already have a note under `findings`"));
             assert_eq!(fake.told.lock().expect("the fake").len(), 1);
             notes::set(&alice, "findings".to_string(), "mine".to_string()).await.expect("set");
         });
@@ -509,16 +519,16 @@ mod tests {
             // A delivery, rejected with a reason: nothing is kept, and the sender's call says why.
             let sending = tokio::spawn({
                 let alice = alice.clone();
-                async move { send(&alice, named("bob"), "plan".to_string(), LONG).await }
+                async move { send(&alice, named("bob"), None, "plan".to_string(), LONG).await }
             });
             told(&fake, 0).await;
-            assert_eq!(reject(&bob, 0, Some("  I have my own plan  ".to_string())).await, Ok(json!({ "id": 0, "type": "delivery", "key": "plan", "from": { "template": "9f2c", "index": 0, "name": "alice" }, "state": "rejected" })));
+            assert_eq!(reject(&bob, 0, Some("  I have my own plan  ".to_string())).await, Ok(json!({ "id": 0, "type": "delivery", "key": "plan", "from": { "agent": { "template": "9f2c", "index": 0, "name": "alice" } }, "state": "rejected" })));
             assert_eq!(sending.await.expect("sent"), Err("the note under `plan` was not delivered: that agent rejected it: I have my own plan".to_string()));
             assert_eq!((value(&bob, "plan").await, waiting(&bob)), (None, json!([])));
             // A request, rejected with none: nothing is handed over, and the key is reserved no longer.
             let asking = tokio::spawn({
                 let alice = alice.clone();
-                async move { request(&alice, named("bob"), "findings".to_string(), LONG).await }
+                async move { request(&alice, named("bob"), None, "findings".to_string(), LONG).await }
             });
             told(&fake, 1).await;
             assert_eq!(reject(&bob, 1, None).await.map(|rejected| rejected["state"].clone()), Ok(json!("rejected")));
@@ -539,8 +549,8 @@ mod tests {
             notes::set(&alice, "plan".to_string(), "ship on Friday".to_string()).await.expect("set");
             notes::set(&bob, "findings".to_string(), "the cache is cold".to_string()).await.expect("set");
             // Rule 6, of a delivery and of a request.
-            assert!(send(&alice, named("bob"), "plan".to_string(), SHORT).await.expect_err("late").contains("did not accept"));
-            assert!(request(&alice, named("bob"), "findings".to_string(), SHORT).await.expect_err("late").contains("did not accept"));
+            assert!(send(&alice, named("bob"), None, "plan".to_string(), SHORT).await.expect_err("late").contains("did not accept"));
+            assert!(request(&alice, named("bob"), None, "findings".to_string(), SHORT).await.expect_err("late").contains("did not accept"));
             assert_eq!(fake.told.lock().expect("the fake").len(), 2);
             assert_eq!(waiting(&bob), json!([]));
             for decided in [accept(&bob, 0).await, accept(&bob, 1).await, reject(&bob, 1, None).await] {
@@ -550,7 +560,7 @@ mod tests {
             assert!(!alice.exchange.reserved("findings"));
             // An agent that cannot be told is asked nothing.
             *fake.deaf.lock().expect("the fake") = true;
-            assert!(send(&alice, named("bob"), "plan".to_string(), LONG).await.expect_err("untold").contains("could not be told"));
+            assert!(send(&alice, named("bob"), None, "plan".to_string(), LONG).await.expect_err("untold").contains("could not be told"));
             assert!(bob.exchange.lock().pending.is_empty());
         });
     }
@@ -565,7 +575,7 @@ mod tests {
             // Rule 7: bob sets a note under the key before accepting the delivery of it.
             let sending = tokio::spawn({
                 let alice = alice.clone();
-                async move { send(&alice, named("bob"), "plan".to_string(), LONG).await }
+                async move { send(&alice, named("bob"), None, "plan".to_string(), LONG).await }
             });
             told(&fake, 0).await;
             notes::set(&bob, "plan".to_string(), "ship on Monday".to_string()).await.expect("set");
@@ -575,13 +585,53 @@ mod tests {
             // And bob removes the note before accepting the request for it.
             let asking = tokio::spawn({
                 let alice = alice.clone();
-                async move { request(&alice, named("bob"), "findings".to_string(), LONG).await }
+                async move { request(&alice, named("bob"), None, "findings".to_string(), LONG).await }
             });
             told(&fake, 1).await;
             notes::remove(&bob, "findings".to_string()).await.expect("removed");
             assert!(accept(&bob, 1).await.expect_err("removed").contains("the request was rejected and nothing was handed over"));
             assert!(asking.await.expect("asked").expect_err("rejected").contains("has no note under `findings` any more"));
             assert_eq!(value(&alice, "findings").await, None);
+        });
+    }
+
+    #[test]
+    fn a_transfer_through_another_daemon_says_how_far_each_side_is_known() {
+        run(async {
+            let fake = Arc::new(Fake::default());
+            let (Some(alice), Some(bob)) = (faked(&fake, "alice", "relayed").await, faked(&fake, "bob", "relayed").await) else { return };
+            let relay: Relay = serde_json::from_value(json!(["3xK9"])).expect("a route");
+            let account = json!({ "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-a" });
+            notes::set(&alice, "plan".to_string(), "ship on Friday".to_string()).await.expect("set");
+            notes::set(&bob, "findings".to_string(), "the cache is cold".to_string()).await.expect("set");
+            // Rule 10: sent through another daemon, bob is shown the account it came as, and the agent as the request says.
+            let sending = tokio::spawn({
+                let (alice, relay) = (alice.clone(), relay.clone());
+                async move { send(&alice, named("bob"), Some(relay), "plan".to_string(), LONG).await }
+            });
+            assert_eq!(told(&fake, 0).await, (Some("bob".to_string()), ONE.to_string()));
+            let from = json!({ "agent": { "template": "9f2c", "index": 0, "name": "alice" }, "account": account });
+            assert_eq!(waiting(&bob), json!([{ "id": 0, "type": "delivery", "from": from, "key": "plan", "bytes": 14 }]));
+            assert_eq!(accept(&bob, 0).await.map(|accepted| accepted["from"].clone()), Ok(from.clone()));
+            // The sender is told whom it reached, and by which route.
+            assert_eq!(sending.await.expect("sent"), Ok(json!({ "key": "plan", "to": { "agent": { "template": "9f2c", "index": 1, "name": "bob" }, "relay": ["3xK9"] }, "state": "delivered" })));
+            // And the note says where it came from, as far as that is known.
+            let kept = store::get(bob.store.instance(&bob.client).await.expect("the database"), "plan").await.expect("read").expect("there");
+            assert_eq!(serde_json::to_value(kept.listed.from).expect("JSON"), from);
+            // Requested through another daemon, the note says the agent that answered and the route.
+            let asking = tokio::spawn({
+                let (alice, relay) = (alice.clone(), relay.clone());
+                async move { request(&alice, named("bob"), Some(relay), "findings".to_string(), LONG).await }
+            });
+            told(&fake, 1).await;
+            assert_eq!(accept(&bob, 1).await.map(|accepted| accepted["to"].clone()), Ok(from));
+            let reached = json!({ "agent": { "template": "9f2c", "index": 1, "name": "bob" }, "relay": ["3xK9"] });
+            assert_eq!(asking.await.expect("asked").map(|asked| asked["from"].clone()), Ok(reached.clone()));
+            let kept = store::get(alice.store.instance(&alice.client).await.expect("the database"), "findings").await.expect("read").expect("there");
+            assert_eq!(serde_json::to_value(kept.listed.from).expect("JSON"), reached);
+            // On another daemon an agent of one's own name is another agent, and a route that names no daemon is none.
+            assert!(send(&alice, named("alice"), Some(Relay(Vec::new())), "plan".to_string(), LONG).await.expect_err("itself").contains("this one"));
+            assert!(send(&alice, named("carol"), Some(relay), "plan".to_string(), LONG).await.expect_err("nobody").contains("no Notes"));
         });
     }
 
@@ -597,18 +647,19 @@ mod tests {
             }
             for at in 0..MOST {
                 let alice = alice.clone();
-                sending.push(tokio::spawn(async move { send(&alice, named("bob"), format!("note/{at}"), LONG).await }));
+                sending.push(tokio::spawn(async move { send(&alice, named("bob"), None, format!("note/{at}"), LONG).await }));
             }
-            told(&fake, MOST - 1).await;
+            // Each is told with how many wait by then.
+            assert_eq!(told(&fake, MOST - 1).await.1, "<Notes>\nYou have 64 transfers waiting\n</Notes>");
             assert_eq!(waiting(&bob).as_array().map(Vec::len), Some(MOST));
             // Rule 9.
-            assert!(send(&alice, named("bob"), format!("note/{MOST}"), LONG).await.expect_err("too many").contains("64 transfers wait on that agent"));
+            assert!(send(&alice, named("bob"), None, format!("note/{MOST}"), LONG).await.expect_err("too many").contains("64 transfers wait on that agent"));
             // One decided makes room for one.
             let first = waiting(&bob)[0]["id"].as_u64().expect("an id");
             reject(&bob, first, None).await.expect("rejected");
             let one_more = tokio::spawn({
                 let alice = alice.clone();
-                async move { send(&alice, named("bob"), format!("note/{MOST}"), SHORT).await }
+                async move { send(&alice, named("bob"), None, format!("note/{MOST}"), SHORT).await }
             });
             told(&fake, MOST).await;
             assert!(one_more.await.expect("sent").expect_err("late").contains("did not accept"));

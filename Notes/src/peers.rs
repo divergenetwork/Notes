@@ -19,6 +19,14 @@
 //!    which ends it there too.
 //! 4. **An agent is told something by a message**, as a chat message
 //!    from anyone is: one that is not running is started by it.
+//! 5. **A transfer may go through other daemons.** With a `relay`, the
+//!    request is the same, and the daemon passes it on: the other
+//!    agent's Notes is then the tool of the same dependency template
+//!    on the daemon at the end of the route. That daemon serves the
+//!    request as the account its neighbour's record names, so the
+//!    other Notes is told an account calls, and not which agent's
+//!    Notes: who asks is then only what the request says. See
+//!    [`Party`].
 
 use std::time::Duration;
 
@@ -26,7 +34,9 @@ use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::daemon::endpoints::agents::message;
 use diverge_sdk::daemon::endpoints::dependency_tools::api;
 use diverge_sdk::daemon::{key, reference};
+use diverge_sdk::shared::Identity;
 use diverge_sdk::shared::containers::api::request::Head;
+use diverge_sdk::shared::relay::Relay;
 use futures_util::StreamExt as _;
 use rmcp::model::ContentBlock;
 use serde::{Deserialize, Serialize};
@@ -46,6 +56,42 @@ const GRACE: Duration = Duration::from_secs(15);
 
 /// How many bytes of an answer are read at most.
 const ANSWER: usize = 1024 * 1024;
+
+/// Who a transfer or a note came from, or went to: an agent, and how
+/// far that is known.
+///
+/// - **`agent` alone**: an agent of this daemon's. Of a transfer that
+///   came, it is who the daemon attests.
+/// - **With `account`**: a transfer that came through another daemon,
+///   as that account, which this daemon attests. The `agent` is then
+///   only what the request says, and is absent where it says none.
+/// - **With `relay`**: an agent on another daemon, which this agent
+///   reached by that route. The `agent` is then what its Notes
+///   answered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Party {
+    /// The agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<key::Agent>,
+    /// The account a transfer came as, from another daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<Identity>,
+    /// The daemons the agent was reached through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<Relay>,
+}
+
+impl Party {
+    /// An agent of this daemon's.
+    pub fn agent(agent: key::Agent) -> Party {
+        Party { agent: Some(agent), account: None, relay: None }
+    }
+
+    /// An agent reached through `relay`, where there is one.
+    pub fn reached(agent: key::Agent, relay: Option<Relay>) -> Party {
+        Party { agent: Some(agent), account: None, relay }
+    }
+}
 
 /// What one agent's Notes asks of another's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +129,10 @@ pub struct Delivery {
     pub value: String,
     /// How many seconds the sender waits for it to be accepted.
     pub seconds: u64,
+    /// The agent that sends, as its Notes says. It is read only where
+    /// the daemon does not attest that Notes: rule 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<key::Agent>,
 }
 
 /// The body of a request, as it is posted to [`REQUESTS`].
@@ -93,6 +143,10 @@ pub struct Request {
     pub key: String,
     /// How many seconds the requester waits for it to be accepted.
     pub seconds: u64,
+    /// The agent that asks, as its Notes says. It is read only where
+    /// the daemon does not attest that Notes: rule 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<key::Agent>,
 }
 
 /// What became of a transfer: the answer to it, as JSON.
@@ -130,24 +184,26 @@ pub struct Peers {
 }
 
 impl Peers {
-    /// Make `transfer` to the Notes of the agent `to`, and wait `limit` for
-    /// what becomes of it: rules 1 to 3.
-    pub async fn transfer(&self, client: &Client, own: &Own, to: &reference::Agent, transfer: &Transfer, limit: Duration) -> Result<Outcome, String> {
+    /// Ask `transfer` of the Notes of the agent `to`, through `relay`
+    /// where there is one, and wait `limit` for what becomes of it:
+    /// rules 1 to 3 and 5.
+    pub async fn transfer(&self, client: &Client, own: &Own, to: &reference::Agent, relay: Option<&Relay>, transfer: &Transfer, limit: Duration) -> Result<Outcome, String> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            return fake.transfer(own, to, transfer, limit).await;
+            return fake.transfer(own, to, relay, transfer, limit).await;
         }
-        let seconds = limit.as_secs();
+        let (seconds, from) = (limit.as_secs(), Some(own.agent.clone()));
         let (path, body) = match transfer {
-            Transfer::Delivery { key, value } => (DELIVERIES, serde_json::to_vec(&Delivery { key: key.clone(), value: value.clone(), seconds })),
-            Transfer::Request { key } => (REQUESTS, serde_json::to_vec(&Request { key: key.clone(), seconds })),
+            Transfer::Delivery { key, value } => (DELIVERIES, serde_json::to_vec(&Delivery { key: key.clone(), value: value.clone(), seconds, from })),
+            Transfer::Request { key } => (REQUESTS, serde_json::to_vec(&Request { key: key.clone(), seconds, from })),
         };
         let body = body.map_err(|error| format!("the transfer is not JSON: {error}"))?;
         // Rule 1. A body is passed on only where its length is stated.
         let frame = api::client::request::Frame {
             dependency: reference::Dependency { template: own.template.clone(), owner: reference::Owner::Agent(to.clone()) },
             head: Head { method: "POST".to_string(), path: path.to_string(), headers: vec![("content-type".to_string(), "application/json".to_string()), ("content-length".to_string(), body.len().to_string())] },
-            relay: None,
+            // Rule 5.
+            relay: relay.cloned(),
         };
         let asked = async {
             let (mut answers, way) = self
@@ -245,8 +301,15 @@ pub mod fake {
     }
 
     impl Fake {
-        /// Hand `transfer` to the Notes of `to`, as its API is.
-        pub async fn transfer(&self, own: &Own, to: &reference::Agent, transfer: &Transfer, limit: Duration) -> Result<Outcome, String> {
+        /// The account every transfer that goes through another
+        /// daemon comes as.
+        pub fn account() -> Identity {
+            Identity { issuer: "https://identity.diverge.network".to_string(), subject: "ronald.daemon-a".to_string() }
+        }
+
+        /// Hand `transfer` to the Notes of `to`, as its API is: as its
+        /// agent's Notes, or through a `relay`, as an account.
+        pub async fn transfer(&self, own: &Own, to: &reference::Agent, relay: Option<&Relay>, transfer: &Transfer, limit: Duration) -> Result<Outcome, String> {
             let notes: Vec<Arc<State>> = self.notes.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).collect();
             let named = |state: &&Arc<State>| {
                 state.own().is_ok_and(|theirs| match to {
@@ -255,7 +318,11 @@ pub mod fake {
                 })
             };
             let Some(theirs) = notes.iter().find(named) else { return Err("that agent has no Notes this one can reach".to_string()) };
-            Ok(crate::exchange::asked(theirs, own.agent.clone(), transfer.clone(), limit).await)
+            let from = match relay {
+                Some(_) => Party { agent: Some(own.agent.clone()), account: Some(Fake::account()), relay: None },
+                None => Party::agent(own.agent.clone()),
+            };
+            Ok(crate::exchange::asked(theirs, from, transfer.clone(), limit).await)
         }
 
         /// Keep what `agent` is told.
@@ -277,10 +344,18 @@ mod tests {
 
     #[test]
     fn a_transfer_and_its_outcome_are_stated_as_json() {
-        assert_eq!(serde_json::to_value(Delivery { key: "plan".to_string(), value: "ship it".to_string(), seconds: 300 }).expect("JSON"), json!({ "key": "plan", "value": "ship it", "seconds": 300 }));
-        assert_eq!(serde_json::to_value(Request { key: "plan".to_string(), seconds: 60 }).expect("JSON"), json!({ "key": "plan", "seconds": 60 }));
-        assert!(serde_json::from_value::<Request>(json!({ "key": "plan", "seconds": 60, "value": "x" })).is_err());
         let helper: key::Agent = serde_json::from_value(json!({ "template": "9f2c", "index": 2, "name": "helper" })).expect("an agent");
+        assert_eq!(serde_json::to_value(Delivery { key: "plan".to_string(), value: "ship it".to_string(), seconds: 300, from: None }).expect("JSON"), json!({ "key": "plan", "value": "ship it", "seconds": 300 }));
+        assert_eq!(serde_json::to_value(Request { key: "plan".to_string(), seconds: 60, from: Some(helper.clone()) }).expect("JSON"), json!({ "key": "plan", "seconds": 60, "from": { "template": "9f2c", "index": 2, "name": "helper" } }));
+        assert!(serde_json::from_value::<Request>(json!({ "key": "plan", "seconds": 60, "value": "x" })).is_err());
+        // Who a note came from, in each of the three ways it is known.
+        let relay: Relay = serde_json::from_value(json!(["3xK9"])).expect("a route");
+        assert_eq!(serde_json::to_value(Party::agent(helper.clone())).expect("JSON"), json!({ "agent": { "template": "9f2c", "index": 2, "name": "helper" } }));
+        assert_eq!(serde_json::to_value(Party::reached(helper.clone(), Some(relay))).expect("JSON"), json!({ "agent": { "template": "9f2c", "index": 2, "name": "helper" }, "relay": ["3xK9"] }));
+        assert_eq!(
+            serde_json::to_value(Party { agent: None, account: Some(fake::Fake::account()), relay: None }).expect("JSON"),
+            json!({ "account": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-a" } })
+        );
         for (outcome, stated) in [
             (Outcome::Accepted { agent: helper.clone(), value: None }, json!({ "outcome": "accepted", "agent": { "template": "9f2c", "index": 2, "name": "helper" } })),
             (Outcome::Accepted { agent: helper, value: Some("ship it".to_string()) }, json!({ "outcome": "accepted", "agent": { "template": "9f2c", "index": 2, "name": "helper" }, "value": "ship it" })),

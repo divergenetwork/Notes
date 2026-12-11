@@ -25,9 +25,10 @@ own.
 | `reject_transfer` | rejects one, and tells the other agent at once |
 
 One agent's Notes reaches another's at its API, through the daemon.
-The other agent is sent a message that says who sends or asks for
-which key, and nothing is kept or handed over until it accepts; it may
-reject instead. A note from another
+The other agent is sent a message that says a transfer waits on it,
+lists what waits, and accepts or rejects: nothing is kept or handed
+over until it accepts. With a `relay`, the other agent may be on
+another daemon. A note from another
 agent never replaces one, and a key a requested note is on its way to
 is reserved. The [document](Notes/.diverge/DIVERGE.md) says the rest.
 

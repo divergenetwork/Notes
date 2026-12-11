@@ -8,7 +8,7 @@ use diverge_sdk::container_proxy::inside::register::request::Request;
 use diverge_sdk::container_proxy::inside::register::response::Response;
 use diverge_sdk::daemon::key;
 use diverge_sdk::shared::containers::request::Which;
-use diverge_sdk::shared::permission::{Grant, agents, dependency_tools};
+use diverge_sdk::shared::permission::{Grant, Reach, agents, daemons, dependency_tools};
 use serde_json::{Value, json};
 
 use crate::arguments::Arguments;
@@ -24,10 +24,15 @@ use crate::state::{Own, Shared};
 ///   tool: `attached` and `self` reach no other tool. The program uses
 ///   it for one thing only, the tool of its own dependency template
 ///   that another agent owns. See [`peers`](crate::peers).
+/// - **To relay a request to any daemon this one has a record of**,
+///   which is how it reaches the Notes of an agent on another daemon.
+///   The program relays one thing only, that same API request, and
+///   only by the route its agent names.
 fn permissions() -> Vec<Grant> {
     vec![
         Grant::Agents(agents::Permission::Over { actions: vec![agents::Over::Message], within: agents::Within::Attached }),
         Grant::DependencyTools(dependency_tools::Permission::Over { actions: vec![dependency_tools::Over::Api], within: dependency_tools::Within::Any }),
+        Grant::Daemons(daemons::Permission::Over { actions: vec![daemons::Over::Relay], within: Reach::Any }),
     ]
 }
 
@@ -72,8 +77,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_tool_asks_to_tell_its_agent_and_to_reach_other_notes() {
-        assert_eq!(serde_json::to_value(permissions()).expect("the grants are JSON"), json!([{ "agents": { "actions": ["message"], "within": "attached" } }, { "dependency_tools": { "actions": ["api"], "within": "any" } }]));
+    fn the_tool_asks_to_tell_its_agent_and_to_reach_other_notes_here_and_elsewhere() {
+        assert_eq!(serde_json::to_value(permissions()).expect("the grants are JSON"), json!([{ "agents": { "actions": ["message"], "within": "attached" } }, { "dependency_tools": { "actions": ["api"], "within": "any" } }, { "daemons": { "actions": ["relay"], "within": "any" } }]));
     }
 
     fn registration(which: Value) -> Request {

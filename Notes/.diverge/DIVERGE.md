@@ -85,8 +85,8 @@ that should exchange notes:
 - **`set_note` replaces** the note under its key, and answers
   `replaced`, whether one was there.
 - **`get_note`** answers the `key`, the `value`, its `bytes`, when it
-  was `set_at`, and `from`, the agent it came from, where another
-  agent sent it or handed it over.
+  was `set_at`, and `from`, who it came from, where another agent sent
+  it or handed it over: `{"agent": …}`.
 - **`list_notes`** takes `after`, `before` and `count`, each optional,
   and answers `notes`, by key, with `more_before` and `more_after`. It
   answers 50 where `count` is absent. `after` the last key answered
@@ -106,11 +106,12 @@ that should exchange notes:
 - **The note is this agent's, under `key`**, and the other agent keeps
   its copy under the same key. This agent's note stays.
 - **`wait_seconds`** is how long the call waits for the other agent to
-  accept: 300 where absent, from 0 to 3600.
+  decide: 300 where absent, from 0 to 3600.
+- **`relay`** reaches an agent on [another daemon](#another-daemon).
 - **Accepted in that time**, the call answers:
 
   ```json
-  { "key": "plan", "to": { "template": "9f2c", "index": 1, "name": "reviewer" }, "state": "delivered" }
+  { "key": "plan", "to": { "agent": { "template": "9f2c", "index": 1, "name": "reviewer" } }, "state": "delivered" }
   ```
 
 - **Otherwise nothing is delivered**, and the call is an error that
@@ -134,7 +135,7 @@ that should exchange notes:
   kept:
 
   ```json
-  { "key": "findings", "from": { "template": "9f2c", "index": 1, "name": "reviewer" }, "value": "The cache is cold.", "bytes": 18, "state": "received" }
+  { "key": "findings", "from": { "agent": { "template": "9f2c", "index": 1, "name": "reviewer" } }, "value": "The cache is cold.", "bytes": 18, "state": "received" }
   ```
 
 - **Otherwise nothing is kept**, and the call is an error that says
@@ -148,6 +149,7 @@ that should exchange notes:
 - **While the call waits, the key is reserved.** `set_note` under it,
   another `request_note` for it and a delivery of it are refused, since
   the note that comes is to be kept there.
+- **`relay`** reaches an agent on [another daemon](#another-daemon).
 
 ### `list_transfers`
 
@@ -156,16 +158,22 @@ by id:
 
 ```json
 { "transfers": [
-  { "id": 3, "type": "delivery", "from": { "template": "9f2c", "index": 0, "name": "planner" }, "key": "plan", "bytes": 15, "seconds_left": 212 },
-  { "id": 4, "type": "request", "from": { "template": "9f2c", "index": 0, "name": "planner" }, "key": "findings", "seconds_left": 280 }
+  { "id": 3, "type": "delivery", "from": { "agent": { "template": "9f2c", "index": 0, "name": "planner" } }, "key": "plan", "bytes": 15, "seconds_left": 212 },
+  { "id": 4, "type": "request", "from": { "agent": { "template": "9f2c", "index": 0, "name": "planner" } }, "key": "findings", "seconds_left": 280 }
 ] }
 ```
 
 - **`delivery`**: a note another agent is sending. `bytes` is the size
   of its value, which is not listed.
 - **`request`**: a note of this agent's that another agent asks for.
+- **`from`** is who asks. Its `agent` is the other agent, as the
+  daemon attests the Notes that called, and never as that Notes says.
+  One that came from [another daemon](#another-daemon) is stated
+  otherwise.
 - **`seconds_left`** is what is left of the time the other agent
   waits.
+- **This is where a transfer is read.** [The message](#the-message)
+  says only that one waits.
 - **Only what waits on this agent is listed.** A transfer this agent
   asked of another is the call that waits for it, and is not listed.
   One that was accepted, rejected or ran out of time is listed no
@@ -177,12 +185,11 @@ by id:
 { "id": 3 }
 ```
 
-- **`id`** is the transfer's, as [the message](#the-message) that told
-  of it states it, and as `list_transfers` does.
+- **`id`** is the transfer's, as `list_transfers` states it.
 - **A delivery's note is kept** under its key, and the call answers:
 
   ```json
-  { "id": 3, "type": "delivery", "key": "plan", "from": { "template": "9f2c", "index": 0, "name": "planner" }, "bytes": 15, "state": "received" }
+  { "id": 3, "type": "delivery", "key": "plan", "from": { "agent": { "template": "9f2c", "index": 0, "name": "planner" } }, "bytes": 15, "state": "received" }
   ```
 
 - **A request's note is handed over**, as it is at that moment, to the
@@ -213,30 +220,66 @@ by id:
 ## The message
 
 When another agent sends this agent a note, or asks it for one, this
-agent's own Notes sends it a chat message: one line of JSON between
-two tags. It says who sends or asks for which key, and never the
-value.
+agent's own Notes sends it a chat message, which says how many
+transfers wait on it and nothing else:
 
 ```text
 <Notes>
-{"type":"delivery","id":3,"from":{"template":"9f2c","index":0,"name":"planner"},"key":"plan","bytes":15,"seconds":300,"accept_with":"accept_transfer","reject_with":"reject_transfer"}
+You have 1 transfer waiting
 </Notes>
 ```
 
 ```text
 <Notes>
-{"type":"request","id":4,"from":{"template":"9f2c","index":0,"name":"planner"},"key":"findings","seconds":300,"accept_with":"accept_transfer","reject_with":"reject_transfer"}
+You have 3 transfers waiting
 </Notes>
 ```
 
-- **`from`** is the other agent, as the daemon attests the Notes that
-  called, and never as that Notes says.
-- **`seconds`** is how long the other agent waits.
-- **`bytes`** is the size of the value a delivery would keep.
+- **It names no transfer.** Which they are, who asks, and the id each
+  is accepted or rejected by, are what `list_transfers` answers.
+- **One is sent for each transfer that comes**, with the number that
+  wait by then.
 - **An agent that is not running is started by it**, as by any
   message.
 - **An agent that cannot be sent the message is asked nothing**: the
   transfer is rejected.
+
+## Another daemon
+
+`send_note` and `request_note` take `relay`, the daemons to go through
+to the other agent, each by its id: this daemon's record of the first,
+that daemon's record of the next, and so on.
+
+```json
+{ "agent": { "name": "reviewer" }, "relay": ["3xK9"], "key": "plan" }
+```
+
+- **It is the same transfer.** The other agent is told, lists,
+  accepts or rejects, and a note keeps its key.
+- **The other agent's Notes must be the same**: declared there as it
+  is here, with the same image digest and no other extras, so that it
+  is a tool of the same dependency template.
+- **The daemon at the end serves the request as an account**, the one
+  its neighbour's record names. That account must be let use the API
+  of the other agent's Notes there, by a role on that daemon. Without
+  it the call is an error that says the daemon does not let it.
+- **Each side knows the other less far.** The other agent's daemon
+  attests the account, and not which agent's Notes calls. So `from`
+  then has `account`, which is attested, and `agent`, which is only
+  what the sending Notes says:
+
+  ```json
+  { "id": 5, "type": "delivery", "from": { "agent": { "template": "9f2c", "index": 0, "name": "planner" }, "account": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-a" } }, "key": "plan", "bytes": 15, "seconds_left": 290 }
+  ```
+
+- **The agent that asked is answered with the route**: `to`, or
+  `from`, has `agent`, as the other Notes answered, and `relay`.
+- **A note says where it came from in the same way**: `get_note` and
+  `list_notes` answer `from` with `account`, or with `relay`, where it
+  came from another daemon.
+- **An account may call this API itself**, where a daemon lets it: a
+  transfer it asks is listed with its `account`, and with no `agent`
+  where it names none.
 
 ## What a transfer is
 
@@ -263,22 +306,26 @@ agent.
 
 128 MiB of memory and 1 GiB of disk, and no network.
 
-Of the daemon, two grants:
+Of the daemon, three grants:
 
 ```json
 { "agents": { "actions": ["message"], "within": "attached" } }
 { "dependency_tools": { "actions": ["api"], "within": "any" } }
+{ "daemons": { "actions": ["relay"], "within": "any" } }
 ```
 
 The second reaches every dependency tool's API, because the daemon has
 no narrower reach to give a tool: `attached` and `self`, held by a
 tool, reach no other tool. The program uses it for one thing, the tool
-of its own dependency template that the named agent owns.
+of its own dependency template that the named agent owns. The third
+relays to any daemon this one has a record of, and the program relays
+that one request only, by the route its agent names.
 
 ## Not verified
 
 The tool's tests play the daemon's part with a fake, which hands one
 Notes' transfer to another's in one process. Nothing here has been run
 against a daemon: that one Notes reaches another's API through it,
-that the daemon's stamp names the calling Notes as read here, and that
-the message reaches the agent, are read from the SDK and not observed.
+that the daemon's stamp names the calling Notes as read here, that a
+relayed request arrives as an account, and that the message reaches
+the agent, are read from the SDK and not observed.

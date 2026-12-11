@@ -7,14 +7,18 @@
 //!
 //! The rules:
 //!
-//! 1. **Only another agent's Notes is answered.** The daemon stamps
-//!    every request with who makes it, in the header `diverge.network`,
-//!    in place of anything the caller put there. The caller is to be a
+//! 1. **Another agent's Notes is answered, and an account.** The
+//!    daemon stamps every request with who makes it, in the header
+//!    `diverge.network`, in place of anything the caller put there. A
 //!    dependency tool of this Notes' own dependency template, owned by
-//!    an agent: that is another agent's Notes, and that agent is who
-//!    asks. Anything else is `403`, with why.
-//! 2. **Who asks is who the daemon says**, and never what the body
-//!    says: a body names no agent.
+//!    an agent, is another agent's Notes on this daemon. An account is
+//!    what a request that came through another daemon is made as. Any
+//!    other caller is `403`, with why.
+//! 2. **Who asks is who the daemon says.** Of another agent's Notes
+//!    that is its agent, and what the body says of it is not read. Of
+//!    an account it is the account, and the agent is only what the
+//!    body says: the [`Party`] says which is which, and this agent is
+//!    shown it before it decides.
 //! 3. **The answer is `200` and what became of the transfer**, an
 //!    [`Outcome`], once the agent accepted it, it was rejected, or its
 //!    time ran out. The request is open until then.
@@ -31,19 +35,19 @@ use serde_json::{Value, json};
 
 use crate::exchange;
 use crate::mcp::LONGEST;
-use crate::peers::{Delivery, Transfer, Outcome, Request};
+use crate::peers::{Delivery, Outcome, Party, Request, Transfer};
 use crate::state::{Own, Shared};
 
-/// The agent whose Notes is calling, from the daemon's stamp: rules 1
-/// and 2.
-pub fn from(own: &Own, headers: &HeaderMap) -> Result<key::Agent, String> {
+/// Who is calling, from the daemon's stamp, with `said`, the agent the
+/// body says: rules 1 and 2.
+pub fn from(own: &Own, headers: &HeaderMap, said: Option<key::Agent>) -> Result<Party, String> {
     let stamp = headers.get(diverge_sdk::shared::mcp::KEY).ok_or_else(|| "the request carries no stamp of who makes it".to_string())?;
     let text = stamp.to_str().map_err(|error| format!("the stamp of who makes the request is not text: {error}"))?;
     match serde_json::from_str::<Caller>(text) {
-        Ok(Caller::Tool { tool: Tool::Dependency { template, owner: key::Owner::Agent(agent), .. }, .. }) if template == own.template => Ok(agent),
+        Ok(Caller::Tool { tool: Tool::Dependency { template, owner: key::Owner::Agent(agent), .. }, .. }) if template == own.template => Ok(Party::agent(agent)),
+        Ok(Caller::Client { identity, .. }) => Ok(Party { agent: said, account: Some(identity), relay: None }),
         Ok(Caller::Tool { .. }) => Err("the caller is a tool that is no agent's Notes of this kind".to_string()),
         Ok(Caller::Agent(_)) => Err("the caller is an agent, not an agent's Notes: an agent sends and requests notes with its own Notes' tools".to_string()),
-        Ok(Caller::Client { .. }) => Err("the caller is an account, not an agent's Notes".to_string()),
         Ok(Caller::Public { .. }) => Err("the caller is the public, not an agent's Notes".to_string()),
         Err(error) => Err(format!("the stamp of who makes the request does not read: {error}")),
     }
@@ -51,8 +55,8 @@ pub fn from(own: &Own, headers: &HeaderMap) -> Result<key::Agent, String> {
 
 /// A transfer, made by whoever `headers` say, and what becomes of it:
 /// rules 1 to 4.
-async fn asked(state: &Shared, headers: &HeaderMap, transfer: Transfer, seconds: u64) -> (StatusCode, Json<Value>) {
-    let from = match state.own().and_then(|own| from(own, headers)) {
+async fn asked(state: &Shared, headers: &HeaderMap, said: Option<key::Agent>, transfer: Transfer, seconds: u64) -> (StatusCode, Json<Value>) {
+    let from = match state.own().and_then(|own| from(own, headers, said)) {
         Ok(from) => from,
         Err(why) => return (StatusCode::FORBIDDEN, Json(json!({ "error": why }))),
     };
@@ -62,12 +66,12 @@ async fn asked(state: &Shared, headers: &HeaderMap, transfer: Transfer, seconds:
 
 /// `POST /api/deliveries`.
 pub async fn deliveries(State(state): State<Shared>, headers: HeaderMap, Json(delivery): Json<Delivery>) -> (StatusCode, Json<Value>) {
-    asked(&state, &headers, Transfer::Delivery { key: delivery.key, value: delivery.value }, delivery.seconds).await
+    asked(&state, &headers, delivery.from, Transfer::Delivery { key: delivery.key, value: delivery.value }, delivery.seconds).await
 }
 
 /// `POST /api/requests`.
 pub async fn requests(State(state): State<Shared>, headers: HeaderMap, Json(request): Json<Request>) -> (StatusCode, Json<Value>) {
-    asked(&state, &headers, Transfer::Request { key: request.key }, request.seconds).await
+    asked(&state, &headers, request.from, Transfer::Request { key: request.key }, request.seconds).await
 }
 
 #[cfg(test)]
@@ -90,18 +94,27 @@ mod tests {
         let bob = json!({ "template": "9f2c", "index": 1, "name": "bób" });
         // Rule 1: another agent's Notes, and who asks is its agent, as the daemon says.
         let notes = stamped(json!({ "kind": "tool", "tool": { "kind": "dependency", "image": image, "template": "77aa", "owner": { "agent": bob } }, "scope": "s" }));
-        let from = super::from(&own, &notes).expect("a Notes");
-        assert_eq!((from.template.as_str(), from.index, from.name.as_deref()), ("9f2c", 1, Some("bób")));
+        // What the body says of the agent is not read where the daemon attests it.
+        let carol: key::Agent = serde_json::from_value(json!({ "template": "9f2c", "index": 9, "name": "carol" })).expect("an agent");
+        let from = super::from(&own, &notes, Some(carol.clone())).expect("a Notes");
+        assert_eq!(serde_json::to_value(&from).expect("JSON"), json!({ "agent": bob }));
+        // An account, which a request through another daemon comes as: the account is attested, and the agent is what the body says.
+        let account = stamped(json!({ "kind": "client", "identity": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-a" }, "scope": "s" }));
+        assert_eq!(
+            serde_json::to_value(super::from(&own, &account, Some(carol)).expect("an account")).expect("JSON"),
+            json!({ "agent": { "template": "9f2c", "index": 9, "name": "carol" }, "account": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-a" } })
+        );
+        assert_eq!(serde_json::to_value(super::from(&own, &account, None).expect("an account")).expect("JSON"), json!({ "account": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-a" } }));
         // Anything else is refused.
         for (other, why) in [
             (json!({ "kind": "tool", "tool": { "kind": "dependency", "image": image, "template": "other", "owner": { "agent": bob } }, "scope": "s" }), "no agent's Notes of this kind"),
             (json!({ "kind": "tool", "tool": { "kind": "dependency", "image": image, "template": "77aa", "owner": "template" }, "scope": "s" }), "no agent's Notes of this kind"),
             (json!({ "kind": "tool", "tool": { "kind": "created", "image": image, "template": "77aa", "index": 0 }, "scope": "s" }), "no agent's Notes of this kind"),
-            (json!({ "kind": "client", "identity": { "issuer": "https://identity.diverge.network", "subject": "ronald.alice" }, "scope": "s" }), "an account"),
+            (json!({ "kind": "agent", "image": image, "template": "9f2c", "index": 1 }), "an agent, not an agent's Notes"),
             (json!({ "kind": "public", "scope": "s" }), "the public"),
         ] {
-            assert!(super::from(&own, &stamped(other.clone())).expect_err("refused").contains(why), "{other}");
+            assert!(super::from(&own, &stamped(other.clone()), None).expect_err("refused").contains(why), "{other}");
         }
-        assert!(super::from(&own, &HeaderMap::new()).expect_err("no stamp").contains("no stamp"));
+        assert!(super::from(&own, &HeaderMap::new(), None).expect_err("no stamp").contains("no stamp"));
     }
 }

@@ -11,16 +11,17 @@
 //! 3. **A note that comes from another agent never replaces one.** It
 //!    is kept only where the key has none, in the one statement that
 //!    looks: of two that arrive at once for one key, one is kept.
-//! 4. **A note says where it came from**: the agent it was received
-//!    from, or nothing, where its own agent set it.
+//! 4. **A note says where it came from**: who it was received from,
+//!    a [`Party`], or nothing, where its own agent set it.
 
 use chrono::{DateTime, Utc};
 use diverge_sdk::container_proxy::inside::{Client, Scope};
-use diverge_sdk::daemon::key;
 use sqlx::postgres::{PgPoolOptions, PgRow};
 use sqlx::types::Json;
 use sqlx::{PgPool, Row as _};
 use tokio::sync::OnceCell;
+
+use crate::peers::Party;
 
 /// How many times making the table is tried.
 const ENSURED: u32 = 3;
@@ -37,8 +38,8 @@ pub struct Listed {
     pub bytes: u64,
     /// When it was set, or received.
     pub set_at: DateTime<Utc>,
-    /// The agent it was received from, where it was: rule 4.
-    pub from: Option<key::Agent>,
+    /// Who it was received from, where it was: rule 4.
+    pub from: Option<Party>,
 }
 
 /// A note.
@@ -95,7 +96,7 @@ impl Store {
 /// A row, read as what is said of a note without its value.
 fn listed(row: &PgRow) -> Result<Listed, String> {
     let bytes: i32 = row.try_get("bytes").map_err(failed)?;
-    let from: Option<Json<key::Agent>> = row.try_get("received_from").map_err(failed)?;
+    let from: Option<Json<Party>> = row.try_get("received_from").map_err(failed)?;
     Ok(Listed { key: row.try_get("key").map_err(failed)?, bytes: u64::try_from(bytes).unwrap_or_default(), set_at: row.try_get("set_at").map_err(failed)?, from: from.map(|Json(from)| from) })
 }
 
@@ -113,7 +114,7 @@ pub async fn set(instance: &PgPool, key: &str, value: &str) -> Result<bool, Stri
 
 /// Keep the note `from` sent under `key`, where the key has none:
 /// rule 3. Answers whether it was kept.
-pub async fn receive(instance: &PgPool, key: &str, value: &str, from: &key::Agent) -> Result<bool, String> {
+pub async fn receive(instance: &PgPool, key: &str, value: &str, from: &Party) -> Result<bool, String> {
     let done = sqlx::query("insert into notes (key, value, received_from) values ($1, $2, $3) on conflict (key) do nothing").bind(key).bind(value).bind(Json(from)).execute(instance).await.map_err(failed)?;
     Ok(done.rows_affected() == 1)
 }
@@ -171,7 +172,7 @@ mod tests {
             let client = Client::default();
             let store = Store::at(url.clone());
             let instance = store.instance(&client).await.expect("the database");
-            let helper: key::Agent = serde_json::from_value(json!({ "template": "9f2c", "index": 2, "name": "helper" })).expect("an agent");
+            let helper = Party::agent(serde_json::from_value(json!({ "template": "9f2c", "index": 2, "name": "helper" })).expect("an agent"));
             // Rule 2.
             assert_eq!((set(instance, "plan", "first").await, set(instance, "plan", "second, longer").await), (Ok(false), Ok(true)));
             let note = get(instance, "plan").await.expect("read").expect("there");
