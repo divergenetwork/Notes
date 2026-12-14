@@ -24,13 +24,13 @@ own.
 | `accept_transfer` | accepts one: keeps the note sent, or hands over the note asked for |
 | `reject_transfer` | rejects one, and tells the other agent at once |
 
-One agent's Notes reaches another's at its API, through the daemon.
-The other agent is sent a message that says a transfer waits on it,
-lists what waits, and accepts or rejects: nothing is kept or handed
-over until it accepts. With a `relay`, the other agent may be on
-another daemon. A note from another
-agent never replaces one, and a key a requested note is on its way to
-is reserved. The [document](Notes/.diverge/DIVERGE.md) says the rest.
+An agent that is sent a note, or asked for one, is told so by a
+message, lists what waits on it, and accepts or rejects: nothing
+changes hands until it accepts. The other agent may be on another
+daemon. The [document](Notes/.diverge/DIVERGE.md) says how to give
+agents the tool, and the rest.
+
+What follows is for building and releasing the image.
 
 ## Building and testing
 
