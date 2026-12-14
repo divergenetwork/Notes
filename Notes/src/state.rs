@@ -12,7 +12,7 @@ use crate::store::Store;
 /// What a Notes is told of itself at its registration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Own {
-    /// Its dependency template, by id: the one every agent's Notes of
+    /// Its tool template, by id: the one every agent's Notes of
     /// this kind is a tool of.
     pub template: String,
     /// The agent it is of: the one whose notes these are.

@@ -10,8 +10,8 @@
 //! 1. **Another agent's Notes is answered, and an account.** The
 //!    daemon stamps every request with who makes it, in the header
 //!    `diverge.network`, in place of anything the caller put there. A
-//!    dependency tool of this Notes' own dependency template, owned by
-//!    an agent, is another agent's Notes on this daemon. An account is
+//!    tool of this Notes' own tool template, owned by an agent, is
+//!    another agent's Notes on this daemon. An account is
 //!    what a request that came through another daemon is made as. Any
 //!    other caller is `403`, with why.
 //! 2. **Who asks is who the daemon says.** Of another agent's Notes
@@ -44,7 +44,7 @@ pub fn from(own: &Own, headers: &HeaderMap, said: Option<key::Agent>) -> Result<
     let stamp = headers.get(diverge_sdk::shared::mcp::KEY).ok_or_else(|| "the request carries no stamp of who makes it".to_string())?;
     let text = stamp.to_str().map_err(|error| format!("the stamp of who makes the request is not text: {error}"))?;
     match serde_json::from_str::<Caller>(text) {
-        Ok(Caller::Tool { tool: Tool::Dependency { template, owner: key::Owner::Agent(agent), .. }, .. }) if template == own.template => Ok(Party::agent(agent)),
+        Ok(Caller::Tool { tool: Tool { template, owner: key::Owner::Agent(agent), .. }, .. }) if template == own.template => Ok(Party::agent(agent)),
         Ok(Caller::Client { identity, .. }) => Ok(Party { agent: said, account: Some(identity), relay: None }),
         Ok(Caller::Tool { .. }) => Err("the caller is a tool that is no agent's Notes of this kind".to_string()),
         Ok(Caller::Agent(_)) => Err("the caller is an agent, not an agent's Notes: an agent sends and requests notes with its own Notes' tools".to_string()),
@@ -93,7 +93,7 @@ mod tests {
         let image = json!({ "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "references": [] });
         let bob = json!({ "template": "9f2c", "index": 1, "name": "bób" });
         // Rule 1: another agent's Notes, and who asks is its agent, as the daemon says.
-        let notes = stamped(json!({ "kind": "tool", "tool": { "kind": "dependency", "image": image, "template": "77aa", "owner": { "agent": bob } }, "scope": "s" }));
+        let notes = stamped(json!({ "kind": "tool", "tool": { "kind": "tool", "image": image, "template": "77aa", "owner": { "agent": bob } }, "scope": "s" }));
         // What the body says of the agent is not read where the daemon attests it.
         let carol: key::Agent = serde_json::from_value(json!({ "template": "9f2c", "index": 9, "name": "carol" })).expect("an agent");
         let from = super::from(&own, &notes, Some(carol.clone())).expect("a Notes");
@@ -107,9 +107,8 @@ mod tests {
         assert_eq!(serde_json::to_value(super::from(&own, &account, None).expect("an account")).expect("JSON"), json!({ "account": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-a" } }));
         // Anything else is refused.
         for (other, why) in [
-            (json!({ "kind": "tool", "tool": { "kind": "dependency", "image": image, "template": "other", "owner": { "agent": bob } }, "scope": "s" }), "no agent's Notes of this kind"),
-            (json!({ "kind": "tool", "tool": { "kind": "dependency", "image": image, "template": "77aa", "owner": "template" }, "scope": "s" }), "no agent's Notes of this kind"),
-            (json!({ "kind": "tool", "tool": { "kind": "created", "image": image, "template": "77aa", "index": 0 }, "scope": "s" }), "no agent's Notes of this kind"),
+            (json!({ "kind": "tool", "tool": { "kind": "tool", "image": image, "template": "other", "owner": { "agent": bob } }, "scope": "s" }), "no agent's Notes of this kind"),
+            (json!({ "kind": "tool", "tool": { "kind": "tool", "image": image, "template": "77aa", "owner": "template" }, "scope": "s" }), "no agent's Notes of this kind"),
             (json!({ "kind": "agent", "image": image, "template": "9f2c", "index": 1 }), "an agent, not an agent's Notes"),
             (json!({ "kind": "public", "scope": "s" }), "the public"),
         ] {

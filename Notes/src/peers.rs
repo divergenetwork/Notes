@@ -3,10 +3,10 @@
 //!
 //! The rules:
 //!
-//! 1. **Another agent's Notes is the same dependency template's tool,
-//!    of that agent's.** This image takes no arguments, so every agent
-//!    that declares it the same way declares one dependency template,
-//!    whose id a Notes is told at its registration. The tool of that
+//! 1. **Another agent's Notes is the same tool template's tool, of
+//!    that agent's.** This image takes no arguments, so every agent
+//!    given it the same way has one tool template, whose id a Notes
+//!    is told at its registration. The tool of that
 //!    template that the other agent owns is its Notes, and no other
 //!    tool is ever reached.
 //! 2. **A transfer is one HTTP request to that tool's API**, made
@@ -21,7 +21,7 @@
 //!    from anyone is: one that is not running is started by it.
 //! 5. **A transfer may go through other daemons.** With a `relay`, the
 //!    request is the same, and the daemon passes it on: the other
-//!    agent's Notes is then the tool of the same dependency template
+//!    agent's Notes is then the tool of the same tool template
 //!    on the daemon at the end of the route. That daemon serves the
 //!    request as the account its neighbour's record names, so the
 //!    other Notes is told an account calls, and not which agent's
@@ -32,7 +32,7 @@ use std::time::Duration;
 
 use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::daemon::endpoints::agents::message;
-use diverge_sdk::daemon::endpoints::dependency_tools::api;
+use diverge_sdk::daemon::endpoints::tools::api;
 use diverge_sdk::daemon::{key, reference};
 use diverge_sdk::shared::Identity;
 use diverge_sdk::shared::containers::api::request::Head;
@@ -200,7 +200,7 @@ impl Peers {
         let body = body.map_err(|error| format!("the transfer is not JSON: {error}"))?;
         // Rule 1. A body is passed on only where its length is stated.
         let frame = api::client::request::Frame {
-            dependency: reference::Dependency { template: own.template.clone(), owner: reference::Owner::Agent(to.clone()) },
+            tool: reference::Tool { template: own.template.clone(), owner: reference::Owner::Agent(to.clone()) },
             head: Head { method: "POST".to_string(), path: path.to_string(), headers: vec![("content-type".to_string(), "application/json".to_string()), ("content-length".to_string(), body.len().to_string())] },
             // Rule 5.
             relay: relay.cloned(),
@@ -225,7 +225,7 @@ impl Peers {
                         }
                         answer.extend_from_slice(&bytes);
                     }
-                    Some(Ok(api::server::response::Frame::NotFound)) => return Err("that agent has no Notes this one can reach: there is no such agent, or it does not declare Notes as this agent does".to_string()),
+                    Some(Ok(api::server::response::Frame::NotFound)) => return Err("that agent has no Notes this one can reach: there is no such agent, or it does not have Notes of the same template as this agent".to_string()),
                     Some(Ok(api::server::response::Frame::Forbidden)) => return Err("the daemon does not let this Notes reach that agent's".to_string()),
                     Some(Ok(api::server::response::Frame::NoApi)) => return Err("that agent's tool has no API, and so is no Notes".to_string()),
                     Some(Ok(api::server::response::Frame::Error(error))) => return Err(format!("the daemon could not reach that agent's Notes: {}", error.0)),

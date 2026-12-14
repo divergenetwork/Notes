@@ -9,12 +9,12 @@ use serde::{Deserialize, Serialize};
 // type. An unknown member is refused, so a misspelled setting is never
 // silently ignored.
 
-/// The arguments a tool of this image is made with: none.
-///
-/// That there are none is what lets one agent's Notes reach another's:
-/// every agent that declares this image the same way declares one
-/// dependency template, and each agent's Notes is that template's tool
-/// of that agent's. See [`peers`](crate::peers).
+/// Notes takes no arguments: `{}`. Any member is refused.
+//
+// That there are none is what lets one agent's Notes reach another's:
+// every agent given this image the same way has one tool template, and
+// each agent's Notes is that template's tool of that agent's. See
+// [`peers`](crate::peers).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Arguments {}
