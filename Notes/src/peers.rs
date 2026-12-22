@@ -37,6 +37,7 @@ use diverge_sdk::daemon::{key, reference};
 use diverge_sdk::shared::Identity;
 use diverge_sdk::shared::containers::api::request::Head;
 use diverge_sdk::shared::relay::Relay;
+use diverge_sdk::shared::via::Via;
 use futures_util::StreamExt as _;
 use rmcp::model::ContentBlock;
 use serde::{Deserialize, Serialize};
@@ -65,6 +66,9 @@ const ANSWER: usize = 1024 * 1024;
 /// - **With `account`**: a transfer that came through another daemon,
 ///   as that account, which this daemon attests. The `agent` is then
 ///   only what the request says, and is absent where it says none.
+///   `via` is whom the account asked for, the furthest first, where
+///   it was relayed for others: two transfers as one account with
+///   different `via` came from two places.
 /// - **With `relay`**: an agent on another daemon, which this agent
 ///   reached by that route. The `agent` is then what its Notes
 ///   answered.
@@ -76,6 +80,9 @@ pub struct Party {
     /// The account a transfer came as, from another daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<Identity>,
+    /// Whom the account asked for, where it asked for others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<Via>,
     /// The daemons the agent was reached through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<Relay>,
@@ -84,12 +91,12 @@ pub struct Party {
 impl Party {
     /// An agent of this daemon's.
     pub fn agent(agent: key::Agent) -> Party {
-        Party { agent: Some(agent), account: None, relay: None }
+        Party { agent: Some(agent), account: None, relay: None, via: None }
     }
 
     /// An agent reached through `relay`, where there is one.
     pub fn reached(agent: key::Agent, relay: Option<Relay>) -> Party {
-        Party { agent: Some(agent), account: None, relay }
+        Party { agent: Some(agent), account: None, relay, via: None }
     }
 }
 
@@ -204,6 +211,7 @@ impl Peers {
             head: Head { method: "POST".to_string(), path: path.to_string(), headers: vec![("content-type".to_string(), "application/json".to_string()), ("content-length".to_string(), body.len().to_string())] },
             // Rule 5.
             relay: relay.cloned(),
+            via: None,
         };
         let asked = async {
             let (mut answers, way) = self
@@ -257,6 +265,8 @@ impl Peers {
             message: message::client::request::Message::Chat { content: vec![ContentBlock::text(text)] },
             watch: None,
             relay: None,
+            account: None,
+            via: None,
         };
         let answered = self
             .daemon
@@ -319,7 +329,7 @@ pub mod fake {
             };
             let Some(theirs) = notes.iter().find(named) else { return Err("that agent has no Notes this one can reach".to_string()) };
             let from = match relay {
-                Some(_) => Party { agent: Some(own.agent.clone()), account: Some(Fake::account()), relay: None },
+                Some(_) => Party { agent: Some(own.agent.clone()), account: Some(Fake::account()), relay: None, via: None },
                 None => Party::agent(own.agent.clone()),
             };
             Ok(crate::exchange::asked(theirs, from, transfer.clone(), limit).await)
@@ -353,7 +363,7 @@ mod tests {
         assert_eq!(serde_json::to_value(Party::agent(helper.clone())).expect("JSON"), json!({ "agent": { "template": "9f2c", "index": 2, "name": "helper" } }));
         assert_eq!(serde_json::to_value(Party::reached(helper.clone(), Some(relay))).expect("JSON"), json!({ "agent": { "template": "9f2c", "index": 2, "name": "helper" }, "relay": ["3xK9"] }));
         assert_eq!(
-            serde_json::to_value(Party { agent: None, account: Some(fake::Fake::account()), relay: None }).expect("JSON"),
+            serde_json::to_value(Party { agent: None, account: Some(fake::Fake::account()), relay: None, via: None }).expect("JSON"),
             json!({ "account": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-a" } })
         );
         for (outcome, stated) in [
