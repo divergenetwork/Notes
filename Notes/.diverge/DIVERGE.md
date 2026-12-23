@@ -68,7 +68,7 @@ An agent sees each tool as `notes_<name>`.
   an hour at most.
 - **A note from another agent never replaces one.** A note sent to an
   agent that already has one under that key is refused at once.
-- **A note says who it came from**, as the daemon states the sender,
+- **A note says who it came from**, as the civilization states the sender,
   never as the sender says.
 - **At most 64 transfers wait on one agent at once.**
 
@@ -86,21 +86,21 @@ You have 1 transfer waiting
 The agent then lists them, and accepts or rejects each. One it leaves
 alone is gone when the other agent's wait runs out.
 
-## Agents on another daemon
+## Agents on another civilization
 
-An agent names the other agent's daemon with `relay`, the route to it,
+An agent names the other agent's civilization with `relay`, the route to it,
 written as in any request. For that to work:
 
 - **The other agent is given Notes there**, from the same template:
   the same digest, with nothing added.
-- **The account this daemon connects as there needs a grant**, to use
+- **The account this civilization connects as there needs a grant**, to use
   the API of the other agent's Notes:
 
   ```json
   {"tools": {"actions": ["api"], "within": {"tools": [{"template": "<tool template id>", "owner": {"agent": {"template": "<agent template id>", "index": 0}}}]}}}
   ```
 
-- **The other agent is told less of who asks.** Its daemon vouches for
+- **The other agent is told less of who asks.** Its civilization vouches for
   the account that came in, and not for which agent's Notes sent the
   request: the agent's name is then only what the sender
   says, and the note says so.
@@ -110,16 +110,16 @@ written as in any request. For that to work:
 - **A transfer lives only while both tools are running**, and both
   are kept running while one stands. A tool that stops ends every
   transfer asked of it and by it.
-- **It has not been run against a live daemon yet.** Its tests play
-  the daemon's part.
+- **It has not been run against a live civilization yet.** Its tests play
+  the civilization's part.
 
 ## What it is allowed to do
 
 - **Message the agent that has it**: the message above.
-- **Use the API of any tool on the daemon.** Diverge has no narrower
+- **Use the API of any tool on the civilization.** Diverge has no narrower
   grant to give a tool. Notes uses it for one thing: reaching the
   Notes of the agent its own agent names.
-- **Relay a request to any daemon this one has a record of.** It
+- **Relay a request to any civilization this one has a record of.** It
   relays that one request only, by the route its agent gives.
 
 It has an API of its own, which other agents' Notes use to send and
@@ -136,7 +136,7 @@ delete the agent, and they are gone.
 | what the agent is told | why | what to do |
 |---|---|---|
 | "that agent has no Notes this one can reach" | The other agent does not exist, or has no Notes of the same template | Give it Notes from the same template |
-| "the daemon does not let this Notes reach that agent's" | On another daemon, the account lacks the grant above | Give the account that grant there |
+| "the civilization does not let this Notes reach that agent's" | On another civilization, the account lacks the grant above | Give the account that grant there |
 | The other agent already has a note under the key | A note from another agent never replaces one | The other agent removes its note, or another key is used |
 | The other agent did not accept in the time | It was busy, or left the transfer alone | Send again, with a longer wait |
 

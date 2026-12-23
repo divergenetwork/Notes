@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use diverge_sdk::daemon::reference;
+use diverge_sdk::civilization::reference;
 use diverge_sdk::shared::relay::Relay;
 use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool};
 use rmcp::service::RequestContext;
@@ -74,10 +74,10 @@ pub struct ListNotes {
 pub struct Transfer {
     /// The other agent: `{"name": …}`, or `{"template": …, "index": …}`.
     pub agent: reference::Agent,
-    /// The daemons to go through, where the other agent is on another
-    /// daemon: the ids of this daemon's record of the first, of that
+    /// The civilizations to go through, where the other agent is on another
+    /// civilization: the ids of this civilization's record of the first, of that
     /// one's record of the next, and so on. Absent, the other agent is
-    /// on this daemon.
+    /// on this civilization.
     #[serde(default)]
     pub relay: Option<Relay>,
     /// The note's key: the same for both agents.
@@ -127,7 +127,7 @@ pub fn all() -> Vec<Tool> {
             "Keep a note: `value`, text of 262144 bytes at most, under `key`, 1 to 200 characters. The notes are this agent's alone, and are kept from one run to the next. A note already under the key is replaced. \
              Answers the `key`, the value's `bytes`, and `replaced`, whether a note was there. A key that a note is on its way to, because `request_note` asked another agent for it, is refused until that ends.",
         ),
-        tool::<Key>("get_note", "Read the note under `key`. Answers its `key`, its `value`, its `bytes`, when it was `set_at`, and `from`, who it came from, where another agent sent or handed it over: its `agent`, with `account` or `relay` where it came from another daemon. A key with no note is an error."),
+        tool::<Key>("get_note", "Read the note under `key`. Answers its `key`, its `value`, its `bytes`, when it was `set_at`, and `from`, who it came from, where another agent sent or handed it over: its `agent`, with `account` or `relay` where it came from another civilization. A key with no note is an error."),
         tool::<ListNotes>(
             "list_notes",
             "This agent's notes, as `notes`, by key, without their values: each with its `key`, its `bytes`, when it was `set_at`, and `from` where it came from another agent. \
@@ -139,19 +139,19 @@ pub fn all() -> Vec<Tool> {
             "Send a copy of this agent's note under `key` to another agent, `agent`, named as `{\"name\": …}` or `{\"template\": …, \"index\": …}`, which must have Notes too. The call waits for that agent to decide, for `wait_seconds`, from 0 to 3600, and 300 where absent. \
              The other agent is told a transfer waits on it, and accepts or rejects. Where it accepts in that time, the note is kept there under the same key, and the call answers the `key`, `to`, and `state` `delivered`. \
              Otherwise nothing is delivered, and the call is an error that says why: that agent already has a note under the key, which is rejected at once, since a note from another agent replaces none; it rejected the note; it did not accept in time; or it has no Notes. This agent's note stays as it is either way. \
-             `relay` reaches an agent on another daemon: the ids of the daemons to go through, in order. That agent is then shown the account the transfer came as, and this agent only as this tool says.",
+             `relay` reaches an agent on another civilization: the ids of the civilizations to go through, in order. That agent is then shown the account the transfer came as, and this agent only as this tool says.",
         ),
         tool::<Transfer>(
             "request_note",
             "Ask another agent, `agent`, named as `{\"name\": …}` or `{\"template\": …, \"index\": …}`, for its note under `key`, and keep it under the same key here. The call waits for that agent to decide, for `wait_seconds`, from 0 to 3600, and 300 where absent. \
              The other agent is told a transfer waits on it, and accepts or rejects. Where it accepts in that time, the call answers the `key`, `from`, the note's `value`, and `state` `received`, and the note is kept. \
              Otherwise nothing is kept, and the call is an error that says why: this agent already has a note under the key, so nothing is asked; that agent has no note under it, which is rejected at once; it rejected the request; it did not accept in time; or it has no Notes. \
-             While the call waits, the key is reserved: `set_note` under it, another request for it and a delivery of it are refused. `relay` reaches an agent on another daemon: the ids of the daemons to go through, in order.",
+             While the call waits, the key is reserved: `set_note` under it, another request for it and a delivery of it are refused. `relay` reaches an agent on another civilization: the ids of the civilizations to go through, in order.",
         ),
         tool::<Nothing>(
             "list_transfers",
             "The transfers that wait on this agent to be accepted or rejected, as `transfers`, by id: each a note another agent is sending, `type` `delivery`, or a note of this agent's another agent asks for, `type` `request`. It takes nothing. \
-             Each has its `id`, the `key`, `from`, and `seconds_left` of its time; a delivery has the value's `bytes` too, and never the value. `from` has `agent`, the agent that asks. Where `from` has `account` too, the transfer came through another daemon as that account, which is attested, and `agent` is only what the sender says. \
+             Each has its `id`, the `key`, `from`, and `seconds_left` of its time; a delivery has the value's `bytes` too, and never the value. `from` has `agent`, the agent that asks. Where `from` has `account` too, the transfer came through another civilization as that account, which is attested, and `agent` is only what the sender says. \
              A message, `You have N transfers waiting` between `<Notes>` and `</Notes>`, tells this agent when one comes, and says nothing of it: this tool does. One that was accepted, rejected or ran out of time is listed no longer.",
         ),
         tool::<Accept>(

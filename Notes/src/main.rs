@@ -22,7 +22,7 @@
 
 mod api;
 mod arguments;
-mod daemon;
+mod civilization;
 mod exchange;
 mod mcp;
 mod notes;

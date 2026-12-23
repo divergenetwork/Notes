@@ -3,7 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 use diverge_sdk::container_proxy::inside::Client;
-use diverge_sdk::daemon::key;
+use diverge_sdk::civilization::key;
 
 use crate::exchange::Exchange;
 use crate::peers::Peers;
@@ -19,12 +19,12 @@ pub struct Own {
     pub agent: key::Agent,
 }
 
-/// The container's own: its client of the proxy beside it, the daemon
+/// The container's own: its client of the proxy beside it, the civilization
 /// it reaches other agents' Notes and its own agent through, its
 /// database, and the transfers asked of its agent.
 #[derive(Default)]
 pub struct State {
-    /// The proxy, as one client: the daemon and Postgres.
+    /// The proxy, as one client: the civilization and Postgres.
     pub client: Client,
     /// Other agents' Notes, and this one's agent.
     pub peers: Peers,
@@ -46,7 +46,7 @@ impl State {
 /// The state, shared.
 pub type Shared = Arc<State>;
 
-/// The Notes of an agent named `name`, for a test: its daemon is
+/// The Notes of an agent named `name`, for a test: its civilization is
 /// `fake`, which is told of it, and its database is a new one. Every
 /// agent is of one template, `alice` its first and any other its
 /// second. Nothing without `NOTES_TEST_POSTGRES`: see

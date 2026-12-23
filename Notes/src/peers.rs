@@ -1,4 +1,4 @@
-//! The daemon, as this tool asks of it: another agent's Notes, reached
+//! The civilization, as this tool asks of it: another agent's Notes, reached
 //! at its API, and this tool's own agent, sent a message.
 //!
 //! The rules:
@@ -10,7 +10,7 @@
 //!    template that the other agent owns is its Notes, and no other
 //!    tool is ever reached.
 //! 2. **A transfer is one HTTP request to that tool's API**, made
-//!    through the daemon, which starts the other Notes where it is not
+//!    through the civilization, which starts the other Notes where it is not
 //!    running and tells it who is calling. The answer is what became
 //!    of the transfer: an [`Outcome`].
 //! 3. **A transfer waits for as long as it says, and no longer.** The
@@ -19,10 +19,10 @@
 //!    which ends it there too.
 //! 4. **An agent is told something by a message**, as a chat message
 //!    from anyone is: one that is not running is started by it.
-//! 5. **A transfer may go through other daemons.** With a `relay`, the
-//!    request is the same, and the daemon passes it on: the other
+//! 5. **A transfer may go through other civilizations.** With a `relay`, the
+//!    request is the same, and the civilization passes it on: the other
 //!    agent's Notes is then the tool of the same tool template
-//!    on the daemon at the end of the route. That daemon serves the
+//!    on the civilization at the end of the route. That civilization serves the
 //!    request as the account its neighbour's record names, so the
 //!    other Notes is told an account calls, and not which agent's
 //!    Notes: who asks is then only what the request says. See
@@ -31,9 +31,9 @@
 use std::time::Duration;
 
 use diverge_sdk::container_proxy::inside::Client;
-use diverge_sdk::daemon::endpoints::agents::message;
-use diverge_sdk::daemon::endpoints::tools::api;
-use diverge_sdk::daemon::{key, reference};
+use diverge_sdk::civilization::endpoints::agents::message;
+use diverge_sdk::civilization::endpoints::tools::api;
+use diverge_sdk::civilization::{key, reference};
 use diverge_sdk::shared::Identity;
 use diverge_sdk::shared::containers::api::request::Head;
 use diverge_sdk::shared::relay::Relay;
@@ -41,7 +41,7 @@ use futures_util::StreamExt as _;
 use rmcp::model::ContentBlock;
 use serde::{Deserialize, Serialize};
 
-use crate::daemon::Daemon;
+use crate::civilization::Civilization;
 use crate::state::Own;
 
 /// Where a delivery is asked, in a Notes' API.
@@ -60,12 +60,12 @@ const ANSWER: usize = 1024 * 1024;
 /// Who a transfer or a note came from, or went to: an agent, and how
 /// far that is known.
 ///
-/// - **`agent` alone**: an agent of this daemon's. Of a transfer that
-///   came, it is who the daemon attests.
-/// - **With `account`**: a transfer that came through another daemon,
-///   as that account, which this daemon attests. The `agent` is then
+/// - **`agent` alone**: an agent of this civilization's. Of a transfer that
+///   came, it is who the civilization attests.
+/// - **With `account`**: a transfer that came through another civilization,
+///   as that account, which this civilization attests. The `agent` is then
 ///   only what the request says, and is absent where it says none.
-/// - **With `relay`**: an agent on another daemon, which this agent
+/// - **With `relay`**: an agent on another civilization, which this agent
 ///   reached by that route. The `agent` is then what its Notes
 ///   answered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,16 +73,16 @@ pub struct Party {
     /// The agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<key::Agent>,
-    /// The account a transfer came as, from another daemon.
+    /// The account a transfer came as, from another civilization.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<Identity>,
-    /// The daemons the agent was reached through.
+    /// The civilizations the agent was reached through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<Relay>,
 }
 
 impl Party {
-    /// An agent of this daemon's.
+    /// An agent of this civilization's.
     pub fn agent(agent: key::Agent) -> Party {
         Party { agent: Some(agent), account: None, relay: None }
     }
@@ -130,7 +130,7 @@ pub struct Delivery {
     /// How many seconds the sender waits for it to be accepted.
     pub seconds: u64,
     /// The agent that sends, as its Notes says. It is read only where
-    /// the daemon does not attest that Notes: rule 5.
+    /// the civilization does not attest that Notes: rule 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<key::Agent>,
 }
@@ -144,7 +144,7 @@ pub struct Request {
     /// How many seconds the requester waits for it to be accepted.
     pub seconds: u64,
     /// The agent that asks, as its Notes says. It is read only where
-    /// the daemon does not attest that Notes: rule 5.
+    /// the civilization does not attest that Notes: rule 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<key::Agent>,
 }
@@ -172,13 +172,13 @@ pub enum Outcome {
 }
 
 /// What reaches other agents' Notes and this tool's own agent: the
-/// daemon, or in a test, a fake.
+/// civilization, or in a test, a fake.
 #[derive(Default)]
 pub struct Peers {
-    /// The daemon, over the connection kept.
-    daemon: Daemon,
-    /// A fake, which a test plays the daemon's part through: asked in
-    /// the daemon's place, where there is one.
+    /// The civilization, over the connection kept.
+    civilization: Civilization,
+    /// A fake, which a test plays the civilization's part through: asked in
+    /// the civilization's place, where there is one.
     #[cfg(test)]
     fake: Option<std::sync::Arc<fake::Fake>>,
 }
@@ -207,7 +207,7 @@ impl Peers {
         };
         let asked = async {
             let (mut answers, way) = self
-                .daemon
+                .civilization
                 .open(client, "the other agent's Notes", |handle| {
                     let frame = frame.clone();
                     async move { api::client::execute::execute(&handle, &frame).await }
@@ -226,9 +226,9 @@ impl Peers {
                         answer.extend_from_slice(&bytes);
                     }
                     Some(Ok(api::server::response::Frame::NotFound)) => return Err("that agent has no Notes this one can reach: there is no such agent, or it does not have Notes of the same template as this agent".to_string()),
-                    Some(Ok(api::server::response::Frame::Forbidden)) => return Err("the daemon does not let this Notes reach that agent's".to_string()),
+                    Some(Ok(api::server::response::Frame::Forbidden)) => return Err("the civilization does not let this Notes reach that agent's".to_string()),
                     Some(Ok(api::server::response::Frame::NoApi)) => return Err("that agent's tool has no API, and so is no Notes".to_string()),
-                    Some(Ok(api::server::response::Frame::Error(error))) => return Err(format!("the daemon could not reach that agent's Notes: {}", error.0)),
+                    Some(Ok(api::server::response::Frame::Error(error))) => return Err(format!("the civilization could not reach that agent's Notes: {}", error.0)),
                     Some(Err(error)) => return Err(format!("the answer of that agent's Notes was cut short: {error}")),
                     None => break,
                 }
@@ -239,7 +239,7 @@ impl Peers {
                 None => Err("that agent's Notes ended its answer before it began".to_string()),
             }
         };
-        // Rule 3. Let go, the request is: the daemon ends it there too.
+        // Rule 3. Let go, the request is: the civilization ends it there too.
         match tokio::time::timeout(limit + GRACE, asked).await {
             Ok(outcome) => outcome,
             Err(_) => Ok(Outcome::Expired),
@@ -260,7 +260,7 @@ impl Peers {
             account: None,
         };
         let answered = self
-            .daemon
+            .civilization
             .open(client, "the message", |handle| {
                 let request = request.clone();
                 async move { message::client::execute::execute(&handle, &request).await }
@@ -268,12 +268,12 @@ impl Peers {
             .await?;
         match answered {
             message::server::response::Frame::Delivered => Ok(()),
-            other => Err(format!("the daemon did not deliver the message: {}", serde_json::to_string(&other).unwrap_or_default())),
+            other => Err(format!("the civilization did not deliver the message: {}", serde_json::to_string(&other).unwrap_or_default())),
         }
     }
 }
 
-/// The daemon's part, played by a test: every Notes it is told of
+/// The civilization's part, played by a test: every Notes it is told of
 /// reaches every other, in this process, and what each agent is told
 /// is kept.
 #[cfg(test)]
@@ -295,7 +295,7 @@ pub mod fake {
     }
 
     impl Peers {
-        /// What asks `fake`, and no daemon.
+        /// What asks `fake`, and no civilization.
         pub fn of(fake: Arc<Fake>) -> Peers {
             Peers { fake: Some(fake), ..Peers::default() }
         }
@@ -303,9 +303,9 @@ pub mod fake {
 
     impl Fake {
         /// The account every transfer that goes through another
-        /// daemon comes as.
+        /// civilization comes as.
         pub fn account() -> Identity {
-            Identity { issuer: "https://identity.diverge.network".to_string(), subject: "ronald.daemon-a".to_string() }
+            Identity { issuer: "https://identity.diverge.network".to_string(), subject: "ronald.civilization-a".to_string() }
         }
 
         /// Hand `transfer` to the Notes of `to`, as its API is: as its
@@ -329,7 +329,7 @@ pub mod fake {
         /// Keep what `agent` is told.
         pub fn tell(&self, agent: &key::Agent, text: String) -> Result<(), String> {
             if *self.deaf.lock().unwrap_or_else(PoisonError::into_inner) {
-                return Err("the daemon did not deliver the message".to_string());
+                return Err("the civilization did not deliver the message".to_string());
             }
             self.told.lock().unwrap_or_else(PoisonError::into_inner).push((agent.clone(), text));
             Ok(())
@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(serde_json::to_value(Party::reached(helper.clone(), Some(relay))).expect("JSON"), json!({ "agent": { "template": "9f2c", "index": 2, "name": "helper" }, "relay": ["3xK9"] }));
         assert_eq!(
             serde_json::to_value(Party { agent: None, account: Some(fake::Fake::account()), relay: None }).expect("JSON"),
-            json!({ "account": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-a" } })
+            json!({ "account": { "issuer": "https://identity.diverge.network", "subject": "ronald.civilization-a" } })
         );
         for (outcome, stated) in [
             (Outcome::Accepted { agent: helper.clone(), value: None }, json!({ "outcome": "accepted", "agent": { "template": "9f2c", "index": 2, "name": "helper" } })),

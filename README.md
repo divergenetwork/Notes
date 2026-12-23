@@ -27,7 +27,7 @@ own.
 An agent that is sent a note, or asked for one, is told so by a
 message, lists what waits on it, and accepts or rejects: nothing
 changes hands until it accepts. The other agent may be on another
-daemon. The [document](Notes/.diverge/DIVERGE.md) says how to give
+civilization. The [document](Notes/.diverge/DIVERGE.md) says how to give
 agents the tool, and the rest.
 
 What follows is for building and releasing the image.
@@ -39,12 +39,12 @@ cargo test --locked
 podman build -f Notes/Containerfile .
 ```
 
-The tests play the daemon's part with a fake. Those that keep
+The tests play the civilization's part with a fake. Those that keep
 anything run only with `NOTES_TEST_POSTGRES`, the URL of a Postgres
 server whose `postgres` database may be used to make others, as
 `postgres://user@127.0.0.1:5432`.
 
-Nothing here has been run against a daemon.
+Nothing here has been run against a civilization.
 
 ## Releasing
 

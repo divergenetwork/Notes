@@ -37,10 +37,10 @@
 //!    lives.
 //! 9. **At most [`MOST`] wait on one agent at once.** One more is
 //!    rejected at once.
-//! 10. **A transfer may be asked of an agent on another daemon**, by a
-//!     route of daemons, a `relay`. It is the same transfer. What
+//! 10. **A transfer may be asked of an agent on another civilization**, by a
+//!     route of civilizations, a `relay`. It is the same transfer. What
 //!     differs is how far each side knows the other: the agent it is
-//!     asked of is shown the account it came as, which its daemon
+//!     asked of is shown the account it came as, which its civilization
 //!     attests, and the agent that asks only as the request says. See
 //!     [`Party`].
 
@@ -48,7 +48,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use diverge_sdk::daemon::{key, reference};
+use diverge_sdk::civilization::{key, reference};
 use diverge_sdk::shared::relay::Relay;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -339,7 +339,7 @@ fn expired(limit: Duration) -> String {
     format!("the other agent did not accept in {} seconds, and the transfer is withdrawn", limit.as_secs())
 }
 
-/// A route, where it names a daemon: one that names none is no route.
+/// A route, where it names a civilization: one that names none is no route.
 fn route(relay: Option<Relay>) -> Option<Relay> {
     relay.filter(|relay| !relay.0.is_empty())
 }
@@ -350,7 +350,7 @@ fn route(relay: Option<Relay>) -> Option<Relay> {
 pub async fn send(state: &Shared, to: reference::Agent, relay: Option<Relay>, key: String, limit: Duration) -> Result<Value, String> {
     let (own, relay) = (state.own()?, route(relay));
     notes::key(&key)?;
-    // On another daemon, an agent of the same name is another agent.
+    // On another civilization, an agent of the same name is another agent.
     if relay.is_none() && myself(&own.agent, &to) {
         return Err("a note is sent to another agent, and that is this one".to_string());
     }
@@ -596,15 +596,15 @@ mod tests {
     }
 
     #[test]
-    fn a_transfer_through_another_daemon_says_how_far_each_side_is_known() {
+    fn a_transfer_through_another_civilization_says_how_far_each_side_is_known() {
         run(async {
             let fake = Arc::new(Fake::default());
             let (Some(alice), Some(bob)) = (faked(&fake, "alice", "relayed").await, faked(&fake, "bob", "relayed").await) else { return };
             let relay: Relay = serde_json::from_value(json!(["3xK9"])).expect("a route");
-            let account = json!({ "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-a" });
+            let account = json!({ "issuer": "https://identity.diverge.network", "subject": "ronald.civilization-a" });
             notes::set(&alice, "plan".to_string(), "ship on Friday".to_string()).await.expect("set");
             notes::set(&bob, "findings".to_string(), "the cache is cold".to_string()).await.expect("set");
-            // Rule 10: sent through another daemon, bob is shown the account it came as, and the agent as the request says.
+            // Rule 10: sent through another civilization, bob is shown the account it came as, and the agent as the request says.
             let sending = tokio::spawn({
                 let (alice, relay) = (alice.clone(), relay.clone());
                 async move { send(&alice, named("bob"), Some(relay), "plan".to_string(), LONG).await }
@@ -618,7 +618,7 @@ mod tests {
             // And the note says where it came from, as far as that is known.
             let kept = store::get(bob.store.instance(&bob.client).await.expect("the database"), "plan").await.expect("read").expect("there");
             assert_eq!(serde_json::to_value(kept.listed.from).expect("JSON"), from);
-            // Requested through another daemon, the note says the agent that answered and the route.
+            // Requested through another civilization, the note says the agent that answered and the route.
             let asking = tokio::spawn({
                 let (alice, relay) = (alice.clone(), relay.clone());
                 async move { request(&alice, named("bob"), Some(relay), "findings".to_string(), LONG).await }
@@ -629,7 +629,7 @@ mod tests {
             assert_eq!(asking.await.expect("asked").map(|asked| asked["from"].clone()), Ok(reached.clone()));
             let kept = store::get(alice.store.instance(&alice.client).await.expect("the database"), "findings").await.expect("read").expect("there");
             assert_eq!(serde_json::to_value(kept.listed.from).expect("JSON"), reached);
-            // On another daemon an agent of one's own name is another agent, and a route that names no daemon is none.
+            // On another civilization an agent of one's own name is another agent, and a route that names no civilization is none.
             assert!(send(&alice, named("alice"), Some(Relay(Vec::new())), "plan".to_string(), LONG).await.expect_err("itself").contains("this one"));
             assert!(send(&alice, named("carol"), Some(relay), "plan".to_string(), LONG).await.expect_err("nobody").contains("no Notes"));
         });

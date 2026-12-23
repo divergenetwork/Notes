@@ -8,13 +8,13 @@
 //! The rules:
 //!
 //! 1. **Another agent's Notes is answered, and an account.** The
-//!    daemon stamps every request with who makes it, in the header
+//!    civilization stamps every request with who makes it, in the header
 //!    `diverge.network`, in place of anything the caller put there. A
 //!    tool of this Notes' own tool template, owned by an agent, is
-//!    another agent's Notes on this daemon. An account is
-//!    what a request that came through another daemon is made as. Any
+//!    another agent's Notes on this civilization. An account is
+//!    what a request that came through another civilization is made as. Any
 //!    other caller is `403`, with why.
-//! 2. **Who asks is who the daemon says.** Of another agent's Notes
+//! 2. **Who asks is who the civilization says.** Of another agent's Notes
 //!    that is its agent, and what the body says of it is not read. Of
 //!    an account it is the account, and the agent is only what the
 //!    body says: the [`Party`] says which is which, and this agent is
@@ -29,7 +29,7 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use diverge_sdk::daemon::key;
+use diverge_sdk::civilization::key;
 use diverge_sdk::shared::mcp::attestation::{Caller, Tool};
 use serde_json::{Value, json};
 
@@ -38,7 +38,7 @@ use crate::mcp::LONGEST;
 use crate::peers::{Delivery, Outcome, Party, Request, Transfer};
 use crate::state::{Own, Shared};
 
-/// Who is calling, from the daemon's stamp, with `said`, the agent the
+/// Who is calling, from the civilization's stamp, with `said`, the agent the
 /// body says: rules 1 and 2.
 pub fn from(own: &Own, headers: &HeaderMap, said: Option<key::Agent>) -> Result<Party, String> {
     let stamp = headers.get(diverge_sdk::shared::mcp::KEY).ok_or_else(|| "the request carries no stamp of who makes it".to_string())?;
@@ -92,19 +92,19 @@ mod tests {
         let own = Own { template: "77aa".to_string(), agent: serde_json::from_value(json!({ "template": "9f2c", "index": 0, "name": "alice" })).expect("an agent") };
         let image = json!({ "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "references": [] });
         let bob = json!({ "template": "9f2c", "index": 1, "name": "bób" });
-        // Rule 1: another agent's Notes, and who asks is its agent, as the daemon says.
+        // Rule 1: another agent's Notes, and who asks is its agent, as the civilization says.
         let notes = stamped(json!({ "kind": "tool", "tool": { "kind": "tool", "image": image, "template": "77aa", "owner": { "agent": bob } }, "scope": "s" }));
-        // What the body says of the agent is not read where the daemon attests it.
+        // What the body says of the agent is not read where the civilization attests it.
         let carol: key::Agent = serde_json::from_value(json!({ "template": "9f2c", "index": 9, "name": "carol" })).expect("an agent");
         let from = super::from(&own, &notes, Some(carol.clone())).expect("a Notes");
         assert_eq!(serde_json::to_value(&from).expect("JSON"), json!({ "agent": bob }));
-        // An account, which a request through another daemon comes as: the account is attested, and the agent is what the body says.
-        let account = stamped(json!({ "kind": "client", "identity": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-a" }, "scope": "s" }));
+        // An account, which a request through another civilization comes as: the account is attested, and the agent is what the body says.
+        let account = stamped(json!({ "kind": "client", "identity": { "issuer": "https://identity.diverge.network", "subject": "ronald.civilization-a" }, "scope": "s" }));
         assert_eq!(
             serde_json::to_value(super::from(&own, &account, Some(carol)).expect("an account")).expect("JSON"),
-            json!({ "agent": { "template": "9f2c", "index": 9, "name": "carol" }, "account": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-a" } })
+            json!({ "agent": { "template": "9f2c", "index": 9, "name": "carol" }, "account": { "issuer": "https://identity.diverge.network", "subject": "ronald.civilization-a" } })
         );
-        assert_eq!(serde_json::to_value(super::from(&own, &account, None).expect("an account")).expect("JSON"), json!({ "account": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-a" } }));
+        assert_eq!(serde_json::to_value(super::from(&own, &account, None).expect("an account")).expect("JSON"), json!({ "account": { "issuer": "https://identity.diverge.network", "subject": "ronald.civilization-a" } }));
         // Anything else is refused.
         for (other, why) in [
             (json!({ "kind": "tool", "tool": { "kind": "tool", "image": image, "template": "other", "owner": { "agent": bob } }, "scope": "s" }), "no agent's Notes of this kind"),
