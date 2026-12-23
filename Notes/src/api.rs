@@ -45,7 +45,7 @@ pub fn from(own: &Own, headers: &HeaderMap, said: Option<key::Agent>) -> Result<
     let text = stamp.to_str().map_err(|error| format!("the stamp of who makes the request is not text: {error}"))?;
     match serde_json::from_str::<Caller>(text) {
         Ok(Caller::Tool { tool: Tool { template, owner: key::Owner::Agent(agent), .. }, .. }) if template == own.template => Ok(Party::agent(agent)),
-        Ok(Caller::Client { identity, via, .. }) => Ok(Party { agent: said, account: Some(identity), via, relay: None }),
+        Ok(Caller::Client { identity, .. }) => Ok(Party { agent: said, account: Some(identity), relay: None }),
         Ok(Caller::Tool { .. }) => Err("the caller is a tool that is no agent's Notes of this kind".to_string()),
         Ok(Caller::Agent(_)) => Err("the caller is an agent, not an agent's Notes: an agent sends and requests notes with its own Notes' tools".to_string()),
         Ok(Caller::Public { .. }) => Err("the caller is the public, not an agent's Notes".to_string()),
@@ -105,12 +105,6 @@ mod tests {
             json!({ "agent": { "template": "9f2c", "index": 9, "name": "carol" }, "account": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-a" } })
         );
         assert_eq!(serde_json::to_value(super::from(&own, &account, None).expect("an account")).expect("JSON"), json!({ "account": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-a" } }));
-        // Relayed for others, the account says for whom, and that is kept.
-        let relayed = stamped(json!({ "kind": "client", "identity": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-b" }, "via": [{ "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-a" }], "scope": "s" }));
-        assert_eq!(
-            serde_json::to_value(super::from(&own, &relayed, None).expect("an account")).expect("JSON"),
-            json!({ "account": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-b" }, "via": [{ "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-a" }] })
-        );
         // Anything else is refused.
         for (other, why) in [
             (json!({ "kind": "tool", "tool": { "kind": "tool", "image": image, "template": "other", "owner": { "agent": bob } }, "scope": "s" }), "no agent's Notes of this kind"),

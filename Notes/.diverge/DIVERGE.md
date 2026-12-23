@@ -101,9 +101,8 @@ written as in any request. For that to work:
   ```
 
 - **The other agent is told less of who asks.** Its daemon vouches for
-  the account that came in, and for whom it asked where the request
-  was relayed through more daemons, and not for which agent's Notes
-  sent the request: the agent's name is then only what the sender
+  the account that came in, and not for which agent's Notes sent the
+  request: the agent's name is then only what the sender
   says, and the note says so.
 
 ## What to know
