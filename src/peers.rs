@@ -253,11 +253,10 @@ impl Peers {
             return fake.tell(agent, text);
         }
         let request = message::client::request::Frame {
-            agent: message::client::request::Recipient::Here(reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }),
+            agent: reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index },
             message: message::client::request::Message::Chat { content: vec![ContentBlock::text(text)] },
             watch: None,
             relay: None,
-            account: None,
         };
         let answered = self
             .civilization
