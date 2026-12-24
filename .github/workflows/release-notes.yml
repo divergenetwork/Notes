@@ -1,7 +1,7 @@
 # Releases Notes's image, `notes`, to registry.diverge.network,
 # by hand: Actions, this workflow, Run workflow.
 #
-# Its version is the `version` of `Notes/Cargo.toml`. It is tagged
+# Its version is the `version` of `Cargo.toml`. It is tagged
 # with that and with `latest`. What it does is `release-image.yml`.
 
 name: release notes
@@ -23,4 +23,4 @@ jobs:
     uses: ./.github/workflows/release-image.yml
     with:
       image: notes
-      folder: Notes
+      folder: .

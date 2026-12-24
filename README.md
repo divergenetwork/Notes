@@ -6,8 +6,7 @@ tool an agent keeps notes with, and sends them to other agents with.
 | | |
 |---|---|
 | **Image** | [`registry.diverge.network/diverge/notes`](https://diverge.network/registry/diverge/notes) |
-| **Folder** | [`Notes`](Notes) |
-| **Document** | [`Notes/.diverge/DIVERGE.md`](Notes/.diverge/DIVERGE.md) |
+| **Document** | [`.diverge/DIVERGE.md`](.diverge/DIVERGE.md) |
 
 A note is a value, text, under a key, and each agent has notes of its
 own.
@@ -27,7 +26,7 @@ own.
 An agent that is sent a note, or asked for one, is told so by a
 message, lists what waits on it, and accepts or rejects: nothing
 changes hands until it accepts. The other agent may be on another
-civilization. The [document](Notes/.diverge/DIVERGE.md) says how to give
+civilization. The [document](.diverge/DIVERGE.md) says how to give
 agents the tool, and the rest.
 
 What follows is for building and releasing the image.
@@ -36,7 +35,7 @@ What follows is for building and releasing the image.
 
 ```sh
 cargo test --locked
-podman build -f Notes/Containerfile .
+podman build -f Containerfile .
 ```
 
 The tests play the civilization's part with a fake. Those that keep
@@ -49,7 +48,7 @@ Nothing here has been run against a civilization.
 ## Releasing
 
 By hand: Actions, `release notes`, Run workflow. The image's version
-is the `version` of `Notes/Cargo.toml`.
+is the `version` of `Cargo.toml`.
 
 ## License
 
