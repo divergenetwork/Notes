@@ -4,7 +4,7 @@
 name = "notes"
 publish = false
 # The image's version: what a release tags it with.
-version = "1.0.3"
+version = "1.0.4"
 edition = "2024"
 authors = ["Ronald Lewis Riggles III"]
 license = "MIT"
@@ -15,7 +15,7 @@ name = "notes"
 path = "src/main.rs"
 
 [dependencies]
-diverge-sdk = { version = "1.1.0" }
+diverge-sdk = { version = "1.1.1" }
 axum = { version = "0.8.9" }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
