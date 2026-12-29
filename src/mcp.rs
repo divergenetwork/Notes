@@ -80,6 +80,10 @@ pub struct Transfer {
     /// on this civilization.
     #[serde(default)]
     pub relay: Option<Relay>,
+    /// Which of the other agent's Notes, by its tool template's id: only
+    /// needed where that agent has several, which the error then lists.
+    #[serde(default)]
+    pub notes_template: Option<String>,
     /// The note's key: the same for both agents.
     #[schemars(length(min = 1, max = 200))]
     pub key: String,
@@ -191,12 +195,12 @@ async fn answer(state: &Shared, name: &str, arguments: JsonObject) -> Result<Val
         }
         "remove_note" => notes::remove(state, parameters::<Key>(arguments)?.key).await,
         "send_note" => {
-            let Transfer { agent, relay, key, wait_seconds } = parameters(arguments)?;
-            exchange::send(state, agent, relay, key, limit(wait_seconds)?).await
+            let Transfer { agent, relay, notes_template, key, wait_seconds } = parameters(arguments)?;
+            exchange::send(state, agent, relay, notes_template, key, limit(wait_seconds)?).await
         }
         "request_note" => {
-            let Transfer { agent, relay, key, wait_seconds } = parameters(arguments)?;
-            exchange::request(state, agent, relay, key, limit(wait_seconds)?).await
+            let Transfer { agent, relay, notes_template, key, wait_seconds } = parameters(arguments)?;
+            exchange::request(state, agent, relay, notes_template, key, limit(wait_seconds)?).await
         }
         "list_transfers" => {
             let Nothing {} = parameters(arguments)?;

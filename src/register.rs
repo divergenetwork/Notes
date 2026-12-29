@@ -11,14 +11,14 @@ use serde_json::{Value, json};
 use crate::arguments::Arguments;
 use crate::state::{Own, Shared};
 
-/// What a registration says this Notes is: its tool template, and the
+/// What a registration says this Notes is: its image, and the
 /// one agent it is of. A Notes is one agent's own, and nothing else,
 /// which is what its image's scope, `instance`, makes every tool of
 /// it: a registration that names no agent as its owner is not one the
 /// civilization makes of this image.
 fn own(request: &Request) -> Result<Own, String> {
     match &request.which {
-        Which::Owner(key::Owner::Agent(agent)) => Ok(Own { template: request.template.clone(), agent: agent.clone() }),
+        Which::Owner(key::Owner::Agent(agent)) => Ok(Own { image: request.image.digest.clone(), agent: agent.clone() }),
         _ => Err("Notes is one agent's own, and this registration names no agent as its owner".to_string()),
     }
 }
@@ -58,7 +58,7 @@ mod tests {
     fn a_notes_is_one_agents_own() {
         let helper = json!({ "template": "9f2c", "index": 2, "name": "helper" });
         let own = own(&registration(json!({ "owner": { "agent": helper } }))).expect("an agent's");
-        assert_eq!((own.template.as_str(), own.agent.template.as_str(), own.agent.index, own.agent.name.as_deref()), ("77aa", "9f2c", 2, Some("helper")));
+        assert_eq!((own.image.as_str(), own.agent.template.as_str(), own.agent.index, own.agent.name.as_deref()), ("sha256:0000000000000000000000000000000000000000000000000000000000000000", "9f2c", 2, Some("helper")));
         for other in [json!({ "owner": "template" }), json!({ "index": 0 })] {
             assert!(super::own(&registration(other.clone())).expect_err("no agent's").contains("names no agent as its owner"), "{other}");
         }

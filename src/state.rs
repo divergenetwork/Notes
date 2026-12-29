@@ -12,9 +12,8 @@ use crate::store::Store;
 /// What a Notes is told of itself at its registration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Own {
-    /// Its tool template, by id: the one every agent's Notes of
-    /// this kind is a tool of.
-    pub template: String,
+    /// Its image, by digest: the one every Notes it exchanges with runs.
+    pub image: String,
     /// The agent it is of: the one whose notes these are.
     pub agent: key::Agent,
 }
@@ -53,10 +52,17 @@ pub type Shared = Arc<State>;
 /// [`fresh`](crate::store::fresh).
 #[cfg(test)]
 pub async fn faked(fake: &Arc<crate::peers::fake::Fake>, name: &str, what: &str) -> Option<Shared> {
+    faked_of(fake, name, what, "77aa").await
+}
+
+/// As [`faked`], of the tool template `template`: one agent may have
+/// several Notes, each of a template of its own.
+#[cfg(test)]
+pub async fn faked_of(fake: &Arc<crate::peers::fake::Fake>, name: &str, what: &str, template: &str) -> Option<Shared> {
     let url = crate::store::fresh(&format!("{what}_{name}")).await?;
     let agent: key::Agent = serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": u64::from(name != "alice"), "name": name })).expect("an agent");
     let state = Arc::new(State { peers: Peers::of(fake.clone()), store: Store::at(url), ..State::default() });
-    state.own.set(Own { template: "77aa".to_string(), agent }).expect("set once");
-    fake.notes.lock().expect("the fake").push(Arc::downgrade(&state));
+    state.own.set(Own { image: "sha256:aa".to_string(), agent }).expect("set once");
+    fake.notes.lock().expect("the fake").push((template.to_string(), Arc::downgrade(&state)));
     Some(state)
 }

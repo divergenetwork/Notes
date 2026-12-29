@@ -10,11 +10,6 @@ use serde::{Deserialize, Serialize};
 // silently ignored.
 
 /// Notes takes no arguments: `{}`. Any member is refused.
-//
-// That there are none is what lets one agent's Notes reach another's:
-// every agent given this image the same way has one tool template, and
-// each agent's Notes is that template's tool of that agent's. See
-// [`peers`](crate::peers).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Arguments {}

@@ -3,12 +3,12 @@
 //!
 //! The rules:
 //!
-//! 1. **Another agent's Notes is the same tool template's tool, of
-//!    that agent's.** This image takes no arguments, so every agent
-//!    given it the same way has one tool template, whose id a Notes
-//!    is told at its registration. The tool of that
-//!    template that the other agent owns is its Notes, and no other
-//!    tool is ever reached.
+//! 1. **Another agent's Notes is a tool that agent has, of this image**,
+//!    by digest, whatever its template: the agent's tools are listed to
+//!    find it. An agent may have several, each with notes of its own: the
+//!    transfer then says which, by its template's id, and one that does
+//!    not is refused with the ids there are. No other tool is ever
+//!    reached. See [`chosen`].
 //! 2. **A transfer is one HTTP request to that tool's API**, made
 //!    through the civilization, which starts the other Notes where it is not
 //!    running and tells it who is calling. The answer is what became
@@ -21,7 +21,7 @@
 //!    from anyone is: one that is not running is started by it.
 //! 5. **A transfer may go through other civilizations.** With a `relay`, the
 //!    request is the same, and the civilization passes it on: the other
-//!    agent's Notes is then the tool of the same tool template
+//!    agent's Notes is then looked for, and reached,
 //!    on the civilization at the end of the route. That civilization serves the
 //!    request as the account its neighbour's record names, so the
 //!    other Notes is told an account calls, and not which agent's
@@ -34,7 +34,7 @@ use std::time::Duration;
 
 use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::civilization::endpoints::agents::message;
-use diverge_sdk::civilization::endpoints::tools::api;
+use diverge_sdk::civilization::endpoints::tools::{api, list};
 use diverge_sdk::civilization::{key, reference};
 use diverge_sdk::shared::Identity;
 use diverge_sdk::shared::containers::api::request::Head;
@@ -188,6 +188,26 @@ pub struct Peers {
 /// Why Notes messages its agent: rule 6.
 const TELLING: &str = "Telling the agent that other agents are sending it notes, or asking it for some, in Notes";
 
+/// Why Notes lists an agent's tools: rule 6.
+const FINDING: &str = "Finding the Notes of an agent that this Notes' agent sends a note to, or asks for one";
+
+/// The ids `found`, as an agent is told them.
+fn stated(found: &[String]) -> String {
+    found.iter().map(|id| format!("`{id}`")).collect::<Vec<_>>().join(", ")
+}
+
+/// Which of the Notes `found` a transfer reaches, each by its template's
+/// id: the one `asked` for, or the only one. Rule 1.
+fn chosen(found: &[String], asked: Option<&str>) -> Result<String, String> {
+    match (found, asked) {
+        ([], _) => Err("that agent has no Notes this one can reach: there is no such agent, or it has no Notes of the same image as this agent's".to_string()),
+        (_, Some(asked)) if found.iter().any(|id| id == asked) => Ok(asked.to_string()),
+        (_, Some(asked)) => Err(format!("that agent has no Notes of the template `{asked}` this one can reach. `notes_template` is one of: {}", stated(found))),
+        ([only], None) => Ok(only.clone()),
+        (_, None) => Err(format!("that agent has {} Notes, each with notes of its own: choose one with `notes_template`. Oldest first, they are: {}", found.len(), stated(found))),
+    }
+}
+
 /// Why Notes reaches another agent's: rule 6.
 fn asking(transfer: &Transfer) -> &'static str {
     match transfer {
@@ -197,13 +217,60 @@ fn asking(transfer: &Transfer) -> &'static str {
 }
 
 impl Peers {
+    /// The Notes of the agent `to`, through `relay` where there is one,
+    /// that a transfer reaches: rules 1 and 5.
+    async fn find(&self, client: &Client, own: &Own, to: &reference::Agent, relay: Option<&Relay>, notes: Option<&str>) -> Result<reference::Tool, String> {
+        use list::server::response::Frame;
+        let request = list::client::request::Frame {
+            justification: Some(FINDING.to_string()),
+            relay: relay.cloned(),
+            // One it has, by its template or attached: a detached tool is had by nobody.
+            filter: list::client::request::Filter { owners: vec![reference::Owner::Agent(to.clone())], attached: Some(true), ..Default::default() },
+            arguments: false,
+            count: None,
+        };
+        let (mut tools, cancel) = self
+            .civilization
+            .open(client, "which Notes the other agent has", |handle| {
+                let request = request.clone();
+                async move { list::client::execute::execute(&handle, &request).await }
+            })
+            .await?;
+        let mut found = Vec::new();
+        let listed = loop {
+            match tools.next().await {
+                Some(Ok(Frame::Added(tool))) => {
+                    if let (true, key::Owner::Agent(agent)) = (tool.template.image.digest == own.image, tool.owner) {
+                        found.push((tool.id, agent));
+                    }
+                }
+                Some(Ok(Frame::Listed)) => break Ok(()),
+                Some(Ok(Frame::Changed(_) | Frame::Removed(_))) => {}
+                Some(Ok(Frame::Unauthorized)) => break Err("this Notes is not authorized to list that agent's tools, to find its Notes".to_string()),
+                Some(Ok(Frame::UnauthorizedWithMessage(why))) => break Err(format!("this Notes is not authorized to list that agent's tools, to find its Notes: {why}")),
+                Some(Ok(Frame::UnauthorizedWithError(error))) => break Err(format!("whether this Notes may list that agent's tools could not be asked of the authorizer: {}", error.0)),
+                Some(Ok(Frame::Error(error))) => break Err(format!("that agent's Notes could not be found: {}", error.0)),
+                Some(Err(error)) => break Err(format!("the list of that agent's tools was cut short: {error}")),
+                None => break Err("the list of that agent's tools ended before it was whole".to_string()),
+            }
+        };
+        let _ = cancel.cancel().await;
+        listed?;
+        let ids: Vec<String> = found.iter().map(|(id, _)| id.clone()).collect();
+        let template = chosen(&ids, notes)?;
+        // Its agent, once and for all: a name may be another agent's by the next request.
+        let agent = found.into_iter().find_map(|(id, agent)| (id == template).then_some(agent)).ok_or("that agent has no Notes this one can reach")?;
+        Ok(reference::Tool { template, owner: reference::Owner::Agent(reference::Agent::TemplateIndex { template: agent.template, index: agent.index }) })
+    }
+
     /// Ask `transfer` of the Notes of the agent `to`, through `relay`
     /// where there is one, and wait `limit` for what becomes of it:
-    /// rules 1 to 3 and 5.
-    pub async fn transfer(&self, client: &Client, own: &Own, to: &reference::Agent, relay: Option<&Relay>, transfer: &Transfer, limit: Duration) -> Result<Outcome, String> {
+    /// rules 1 to 3 and 5. `notes` says which, by its template's id,
+    /// where that agent has several.
+    pub async fn transfer(&self, client: &Client, own: &Own, to: &reference::Agent, relay: Option<&Relay>, notes: Option<&str>, transfer: &Transfer, limit: Duration) -> Result<Outcome, String> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            return fake.transfer(own, to, relay, transfer, limit).await;
+            return fake.transfer(own, to, relay, notes, transfer, limit).await;
         }
         let (seconds, from) = (limit.as_secs(), Some(own.agent.clone()));
         let (path, body) = match transfer {
@@ -211,16 +278,18 @@ impl Peers {
             Transfer::Request { key } => (REQUESTS, serde_json::to_vec(&Request { key: key.clone(), seconds, from })),
         };
         let body = body.map_err(|error| format!("the transfer is not JSON: {error}"))?;
-        // Rule 1. A body is passed on only where its length is stated.
-        let frame = api::client::request::Frame {
-            tool: reference::Tool { template: own.template.clone(), owner: reference::Owner::Agent(to.clone()) },
-            head: Head { method: "POST".to_string(), path: path.to_string(), headers: vec![("content-type".to_string(), "application/json".to_string()), ("content-length".to_string(), body.len().to_string())] },
-            // Rule 6.
-            justification: Some(asking(transfer).to_string()),
-            // Rule 5.
-            relay: relay.cloned(),
-        };
+        // A body is passed on only where its length is stated.
+        let head = Head { method: "POST".to_string(), path: path.to_string(), headers: vec![("content-type".to_string(), "application/json".to_string()), ("content-length".to_string(), body.len().to_string())] };
         let asked = async {
+            let frame = api::client::request::Frame {
+                // Rule 1.
+                tool: self.find(client, own, to, relay, notes).await?,
+                head,
+                // Rule 6.
+                justification: Some(asking(transfer).to_string()),
+                // Rule 5.
+                relay: relay.cloned(),
+            };
             let (mut answers, way) = self
                 .civilization
                 .open(client, "the other agent's Notes", |handle| {
@@ -240,7 +309,7 @@ impl Peers {
                         }
                         answer.extend_from_slice(&bytes);
                     }
-                    Some(Ok(api::server::response::Frame::NotFound)) => return Err("that agent has no Notes this one can reach: there is no such agent, or it does not have Notes of the same template as this agent".to_string()),
+                    Some(Ok(api::server::response::Frame::NotFound)) => return Err("that agent has the Notes chosen no longer".to_string()),
                     Some(Ok(api::server::response::Frame::Unauthorized)) => return Err("this Notes is not authorized to reach that agent's".to_string()),
                     Some(Ok(api::server::response::Frame::UnauthorizedWithMessage(why))) => return Err(format!("this Notes is not authorized to reach that agent's: {why}")),
                     Some(Ok(api::server::response::Frame::UnauthorizedWithError(error))) => return Err(format!("whether this Notes may reach that agent's could not be asked of the authorizer: {}", error.0)),
@@ -303,8 +372,8 @@ pub mod fake {
     /// The Notes there are, and what their agents were told.
     #[derive(Default)]
     pub struct Fake {
-        /// Every Notes, by its agent.
-        pub notes: Mutex<Vec<Weak<State>>>,
+        /// Every Notes, with its template's id, oldest first.
+        pub notes: Mutex<Vec<(String, Weak<State>)>>,
         /// Every agent told something, and what, in order.
         pub told: Mutex<Vec<(key::Agent, String)>>,
         /// Whether an agent cannot be told anything.
@@ -327,15 +396,17 @@ pub mod fake {
 
         /// Hand `transfer` to the Notes of `to`, as its API is: as its
         /// agent's Notes, or through a `relay`, as an account.
-        pub async fn transfer(&self, own: &Own, to: &reference::Agent, relay: Option<&Relay>, transfer: &Transfer, limit: Duration) -> Result<Outcome, String> {
-            let notes: Vec<Arc<State>> = self.notes.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).collect();
-            let named = |state: &&Arc<State>| {
-                state.own().is_ok_and(|theirs| match to {
+        pub async fn transfer(&self, own: &Own, to: &reference::Agent, relay: Option<&Relay>, asked: Option<&str>, transfer: &Transfer, limit: Duration) -> Result<Outcome, String> {
+            let notes: Vec<(String, Arc<State>)> = self.notes.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(|(template, state)| Some((template.clone(), state.upgrade()?))).collect();
+            let named = |(_, state): &&(String, Arc<State>)| {
+                state.own().is_ok_and(|theirs| theirs.image == own.image && match to {
                     reference::Agent::Name { name } => theirs.agent.name.as_ref() == Some(name),
                     reference::Agent::TemplateIndex { template, index } => (&theirs.agent.template, theirs.agent.index) == (template, *index),
                 })
             };
-            let Some(theirs) = notes.iter().find(named) else { return Err("that agent has no Notes this one can reach".to_string()) };
+            let found: Vec<_> = notes.iter().filter(named).collect();
+            let template = chosen(&found.iter().map(|(template, _)| template.clone()).collect::<Vec<_>>(), asked)?;
+            let (_, theirs) = found.into_iter().find(|(id, _)| *id == template).expect("the chosen");
             let from = match relay {
                 Some(_) => Party { agent: Some(own.agent.clone()), account: Some(Fake::account()), relay: None },
                 None => Party::agent(own.agent.clone()),
@@ -359,6 +430,19 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_notes_is_the_only_one_or_the_one_chosen() {
+        let (one, two) = (["77aa".to_string()], ["77aa".to_string(), "88bb".to_string()]);
+        assert_eq!((chosen(&one, None), chosen(&one, Some("77aa"))), (Ok("77aa".to_string()), Ok("77aa".to_string())));
+        assert_eq!(chosen(&two, Some("88bb")), Ok("88bb".to_string()));
+        // Several, and none chosen, or one that is not there: the error lists them.
+        for asked in [None, Some("99cc")] {
+            let why = chosen(&two, asked).expect_err("a choice");
+            assert!(why.contains("`notes_template`") && why.contains("`77aa`, `88bb`"), "{why}");
+        }
+        assert!(chosen(&[], None).expect_err("none").contains("no Notes") && chosen(&[], Some("77aa")).is_err());
+    }
 
     #[test]
     fn a_transfer_and_its_outcome_are_stated_as_json() {
