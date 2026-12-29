@@ -27,6 +27,8 @@
 //!    other Notes is told an account calls, and not which agent's
 //!    Notes: who asks is then only what the request says. See
 //!    [`Party`].
+//! 6. **Each request says why it is made**, and one that is refused is
+//!    not made again.
 
 use std::time::Duration;
 
@@ -183,6 +185,17 @@ pub struct Peers {
     fake: Option<std::sync::Arc<fake::Fake>>,
 }
 
+/// Why Notes messages its agent: rule 6.
+const TELLING: &str = "Telling the agent that other agents are sending it notes, or asking it for some, in Notes";
+
+/// Why Notes reaches another agent's: rule 6.
+fn asking(transfer: &Transfer) -> &'static str {
+    match transfer {
+        Transfer::Delivery { .. } => "Sending another agent a note, as this Notes' agent asked",
+        Transfer::Request { .. } => "Asking another agent for a note, as this Notes' agent asked",
+    }
+}
+
 impl Peers {
     /// Ask `transfer` of the Notes of the agent `to`, through `relay`
     /// where there is one, and wait `limit` for what becomes of it:
@@ -202,6 +215,8 @@ impl Peers {
         let frame = api::client::request::Frame {
             tool: reference::Tool { template: own.template.clone(), owner: reference::Owner::Agent(to.clone()) },
             head: Head { method: "POST".to_string(), path: path.to_string(), headers: vec![("content-type".to_string(), "application/json".to_string()), ("content-length".to_string(), body.len().to_string())] },
+            // Rule 6.
+            justification: Some(asking(transfer).to_string()),
             // Rule 5.
             relay: relay.cloned(),
         };
@@ -226,7 +241,9 @@ impl Peers {
                         answer.extend_from_slice(&bytes);
                     }
                     Some(Ok(api::server::response::Frame::NotFound)) => return Err("that agent has no Notes this one can reach: there is no such agent, or it does not have Notes of the same template as this agent".to_string()),
-                    Some(Ok(api::server::response::Frame::Forbidden)) => return Err("the civilization does not let this Notes reach that agent's".to_string()),
+                    Some(Ok(api::server::response::Frame::Unauthorized)) => return Err("this Notes is not authorized to reach that agent's".to_string()),
+                    Some(Ok(api::server::response::Frame::UnauthorizedWithMessage(why))) => return Err(format!("this Notes is not authorized to reach that agent's: {why}")),
+                    Some(Ok(api::server::response::Frame::UnauthorizedWithError(error))) => return Err(format!("whether this Notes may reach that agent's could not be asked of the authorizer: {}", error.0)),
                     Some(Ok(api::server::response::Frame::NoApi)) => return Err("that agent's tool has no API, and so is no Notes".to_string()),
                     Some(Ok(api::server::response::Frame::Error(error))) => return Err(format!("the civilization could not reach that agent's Notes: {}", error.0)),
                     Some(Err(error)) => return Err(format!("the answer of that agent's Notes was cut short: {error}")),
@@ -256,6 +273,7 @@ impl Peers {
             agent: reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index },
             message: message::client::request::Message::Chat { content: vec![ContentBlock::text(text)] },
             watch: None,
+            justification: Some(TELLING.to_string()),
             relay: None,
         };
         let answered = self

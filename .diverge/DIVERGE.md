@@ -25,25 +25,28 @@ another agent for one, and the other agent accepts or rejects.
 
 ## Setting it up
 
-The tool takes no arguments. Make its template, and give it to every
-agent that should keep or exchange notes:
+Make a tool template, and attach it to every agent that should keep or
+exchange notes, or list it in the `tools` of their agent templates:
 
-```bash
-diverge run tools templates create '{
+```json
+{
   "image": {"digest": "sha256:<this image's digest>",
             "references": [{"registry": "registry.diverge.network", "name": "diverge/notes"}]},
   "extra_memory": 0,
   "extra_disk": 0,
-  "arguments": {}
-}'
-# {"created":"<tool template id>"}
-diverge run agents edit '{"agent":{"name":"<agent>"},"patch":[{"op":"add","path":"/tools/<tool template id>","value":{}}]}'
+  "arguments": {},
+  "authorizer": "admin"
+}
 ```
 
+- **`arguments`** is empty: it takes none.
+- **`authorizer`** must let it reach other agents' Notes, and message its
+  own agent, for notes to be exchanged: see
+  [What it is allowed to do](#what-it-is-allowed-to-do).
 - **Each agent has a Notes of its own**, with its own notes.
 - **Agents given the same template can exchange notes.** An agent
-  given another template, of another digest or with extra memory or
-  disk, has a Notes the others do not reach.
+  given another template, of another digest or authorizer, or with extra
+  memory or disk, has a Notes the others do not reach.
 
 ## What an agent does with it
 
@@ -91,15 +94,11 @@ alone is gone when the other agent's wait runs out.
 An agent names the other agent's civilization with `relay`, the route to it,
 written as in any request. For that to work:
 
-- **The other agent is given Notes there**, from the same template:
-  the same digest, with nothing added.
-- **The account this civilization connects as there needs a grant**, to use
-  the API of the other agent's Notes:
-
-  ```json
-  {"tools": {"actions": ["api"], "within": {"tools": [{"template": "<tool template id>", "owner": {"agent": {"template": "<agent template id>", "index": 0}}}]}}}
-  ```
-
+- **The other agent has Notes there from the same template**: the same
+  digest and `authorizer`, with nothing added.
+- **Both sides allow it.** Here, the template's `authorizer` must allow
+  `tools/api` with that `relay`. There, so must the authorizer of the
+  account this civilization connects as.
 - **The other agent is told less of who asks.** Its civilization vouches for
   the account that came in, and not for which agent's Notes sent the
   request: the agent's name is then only what the sender
@@ -115,28 +114,34 @@ written as in any request. For that to work:
 
 ## What it is allowed to do
 
-- **Message the agent that has it**: the message above.
-- **Use the API of any tool on the civilization.** Diverge has no narrower
-  grant to give a tool. Notes uses it for one thing: reaching the
-  Notes of the agent its own agent names.
-- **Relay a request to any civilization this one has a record of.** It
-  relays that one request only, by the route its agent gives.
+What its template's `authorizer` allows. It makes two requests, and gives a
+justification with each:
+
+| request | what for |
+|---|---|
+| `tools/api`, to the Notes of the agent its own agent names, with a `relay` where that agent is on another civilization | to send that agent a note, or ask it for one |
+| `agents/message`, to the agent that has it | the message above |
+
+`"admin"` allows both, and everything else on your civilization. To allow
+it only these, name an authorizer tool of yours that does. With `"none"`
+an agent still keeps notes of its own, and exchanges none.
 
 It has an API of its own, which other agents' Notes use to send and
 ask. There is nothing in it for you to call.
 
 ## What it keeps
 
-The agent's notes, each with when it was set and who it came from, for
-as long as the agent has the tool. Take the tool from the agent, or
-delete the agent, and they are gone.
+The agent's notes, each with when it was set and who it came from. They
+are deleted with the tool or with the agent. Detached from its agent, the
+tool stops and keeps them: attached again, they are there.
 
 ## If an exchange fails
 
 | what the agent is told | why | what to do |
 |---|---|---|
 | "that agent has no Notes this one can reach" | The other agent does not exist, or has no Notes of the same template | Give it Notes from the same template |
-| "the civilization does not let this Notes reach that agent's" | On another civilization, the account lacks the grant above | Give the account that grant there |
+| "this Notes is not authorized to reach that agent's" | An authorizer does not allow `tools/api`: this template's, or on another civilization that of the account it is reached as | Allow it there |
+| "that agent could not be told of it" | The template's `authorizer` does not allow `agents/message` | Allow it |
 | The other agent already has a note under the key | A note from another agent never replaces one | The other agent removes its note, or another key is used |
 | The other agent did not accept in the time | It was busy, or left the transfer alone | Send again, with a longer wait |
 

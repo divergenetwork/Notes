@@ -1,40 +1,15 @@
-//! `POST /register`: the registration, once, and what the tool asks of
-//! the civilization.
+//! `POST /register`: the registration, once.
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use diverge_sdk::container_proxy::inside::register::request::Request;
-use diverge_sdk::container_proxy::inside::register::response::Response;
 use diverge_sdk::civilization::key;
 use diverge_sdk::shared::containers::request::Which;
-use diverge_sdk::shared::permission::{Grant, Reach, agents, civilizations, tools};
 use serde_json::{Value, json};
 
 use crate::arguments::Arguments;
 use crate::state::{Own, Shared};
-
-/// What the tool asks of the civilization:
-///
-/// - **To send a message to the agent that has it**, which is how its
-///   agent is told another agent sends it a note or asks it for one.
-///   See [`exchange`](crate::exchange).
-/// - **To use the API of tools**, which is how it reaches another
-///   agent's Notes. The civilization has no narrower reach to give a tool:
-///   `attached` and `self` reach no other tool. The program uses it
-///   for one thing only, the tool of its own template that another
-///   agent owns. See [`peers`](crate::peers).
-/// - **To relay a request to any civilization this one has a record of**,
-///   which is how it reaches the Notes of an agent on another civilization.
-///   The program relays one thing only, that same API request, and
-///   only by the route its agent names.
-fn permissions() -> Vec<Grant> {
-    vec![
-        Grant::Agents(agents::Permission::Over { actions: vec![agents::Over::Message], within: agents::Within::Attached }),
-        Grant::Tools(tools::Permission::Over { actions: vec![tools::Over::Api], within: tools::Within::Any }),
-        Grant::Civilizations(civilizations::Permission::Over { actions: vec![civilizations::Over::Relay], within: Reach::Any }),
-    ]
-}
 
 /// What a registration says this Notes is: its tool template, and the
 /// one agent it is of. A Notes is one agent's own, and nothing else,
@@ -55,9 +30,8 @@ fn own(request: &Request) -> Result<Own, String> {
 ///    person reads as the tool's start error.
 /// 2. A tool that is not one agent's own is `400`: see [`own`].
 /// 3. A second registration is `409`, whatever it carries.
-/// 4. Otherwise `200`, with [`permissions`]. A tool declares no
-///    tools.
-pub async fn register(State(state): State<Shared>, Json(request): Json<Request>) -> Result<(StatusCode, Json<Response>), (StatusCode, Json<Value>)> {
+/// 4. Otherwise `204`.
+pub async fn register(State(state): State<Shared>, Json(request): Json<Request>) -> Result<StatusCode, (StatusCode, Json<Value>)> {
     // Rule 1.
     serde_json::from_value::<Arguments>(request.arguments.clone()).map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "kind": "arguments", "error": error.to_string() }))))?;
     // Rule 2.
@@ -67,17 +41,12 @@ pub async fn register(State(state): State<Shared>, Json(request): Json<Request>)
         return Err((StatusCode::CONFLICT, Json(json!({ "kind": "registered", "error": "already registered, and it never changes" }))));
     }
     // Rule 4.
-    Ok((StatusCode::OK, Json(Response { dependencies: Vec::new(), permissions: permissions() })))
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_tool_asks_to_tell_its_agent_and_to_reach_other_notes_here_and_elsewhere() {
-        assert_eq!(serde_json::to_value(permissions()).expect("the grants are JSON"), json!([{ "agents": { "actions": ["message"], "within": "attached" } }, { "tools": { "actions": ["api"], "within": "any" } }, { "civilizations": { "actions": ["relay"], "within": "any" } }]));
-    }
 
     fn registration(which: Value) -> Request {
         let mut request = json!({ "arguments": {}, "template": "77aa", "image": { "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "references": [] }, "kind": "tool" });
