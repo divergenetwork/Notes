@@ -297,8 +297,11 @@ impl Peers {
                     async move { api::client::execute::execute(&handle, &frame).await }
                 })
                 .await?;
-            way.body(&body).await.map_err(|error| format!("the transfer could not be sent: {error}"))?;
-            way.end().await.map_err(|error| format!("the transfer could not be sent: {error}"))?;
+            // A body that does not go out whole is no failure of its own: a
+            // request refused is over at once, and its answer says so.
+            if way.body(&body).await.is_ok() {
+                let _ = way.end().await;
+            }
             let (mut status, mut answer) = (None, Vec::new());
             loop {
                 match answers.next().await {
