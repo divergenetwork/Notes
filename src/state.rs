@@ -1,9 +1,10 @@
 //! What every door of the program shares.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::civilization::key;
+use tokio::sync::OnceCell;
 
 use crate::exchange::Exchange;
 use crate::peers::Peers;
@@ -30,7 +31,7 @@ pub struct State {
     /// The notes.
     pub store: Store,
     /// What this Notes is, once it is registered.
-    pub own: OnceLock<Own>,
+    pub own: OnceCell<Own>,
     /// The transfers asked of this agent, and the keys reserved.
     pub exchange: Exchange,
 }
@@ -63,6 +64,6 @@ pub async fn faked_of(fake: &Arc<crate::peers::fake::Fake>, name: &str, what: &s
     let agent: key::Agent = serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": u64::from(name != "alice"), "name": name })).expect("an agent");
     let state = Arc::new(State { peers: Peers::of(fake.clone()), store: Store::at(url), ..State::default() });
     state.own.set(Own { image: "sha256:aa".to_string(), agent }).expect("set once");
-    fake.notes.lock().expect("the fake").push((template.to_string(), Arc::downgrade(&state)));
+    fake.notes.lock().await.push((template.to_string(), Arc::downgrade(&state)));
     Some(state)
 }

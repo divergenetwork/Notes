@@ -44,14 +44,14 @@
 //!     attests, and the agent that asks only as the request says. See
 //!     [`Party`].
 
-use std::collections::{BTreeMap, HashSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use diverge_sdk::civilization::{key, reference};
 use diverge_sdk::shared::relay::Relay;
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::{Mutex, oneshot};
 use tokio::time::Instant;
 
 use crate::notes;
@@ -81,12 +81,14 @@ struct Pending {
 
 #[derive(Default)]
 struct Inner {
-    /// The transfers asked of this agent: rule 8.
+    /// The transfers asked of this agent: rule 8. One whose asker waits
+    /// no longer is closed, and stands no longer: rule 6.
     pending: BTreeMap<u64, Pending>,
     /// The id the next transfer is known by.
     next: u64,
-    /// The keys a note is on its way to: rule 4.
-    reserved: HashSet<String>,
+    /// The keys a note is on its way to, each for as long as its
+    /// [`Reserved`] is held: rule 4.
+    reserved: HashMap<String, Weak<()>>,
 }
 
 /// The transfers asked of this tool's agent, and the keys reserved.
@@ -96,44 +98,27 @@ pub struct Exchange {
 }
 
 impl Exchange {
-    fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Whether a note is on its way to `key`: rule 4.
-    pub fn reserved(&self, key: &str) -> bool {
-        self.lock().reserved.contains(key)
+    pub async fn reserved(&self, key: &str) -> bool {
+        self.inner.lock().await.reserved.get(key).is_some_and(|held| held.strong_count() > 0)
     }
 }
 
 /// A key, reserved: rule 4. Let go, it is reserved no longer.
 struct Reserved {
-    state: Shared,
-    key: String,
-}
-
-impl Drop for Reserved {
-    fn drop(&mut self) {
-        self.state.exchange.lock().reserved.remove(&self.key);
-    }
+    _held: Arc<()>,
 }
 
 /// Reserve `key`, where it is not reserved already.
-fn reserve(state: &Shared, key: &str) -> Option<Reserved> {
-    state.exchange.lock().reserved.insert(key.to_string()).then(|| Reserved { state: state.clone(), key: key.to_string() })
-}
-
-/// A transfer asked of this agent, standing. Let go, it stands no
-/// longer: rule 6.
-struct Standing {
-    state: Shared,
-    id: u64,
-}
-
-impl Drop for Standing {
-    fn drop(&mut self) {
-        self.state.exchange.lock().pending.remove(&self.id);
+async fn reserve(state: &Shared, key: &str) -> Option<Reserved> {
+    let mut inner = state.exchange.inner.lock().await;
+    inner.reserved.retain(|_, held| held.strong_count() > 0);
+    if inner.reserved.contains_key(key) {
+        return None;
     }
+    let held = Arc::new(());
+    inner.reserved.insert(key.to_string(), Arc::downgrade(&held));
+    Some(Reserved { _held: held })
 }
 
 /// What kind a transfer is, as it is stated.
@@ -183,7 +168,7 @@ pub async fn asked(state: &Shared, from: Party, transfer: Transfer, limit: Durat
                 return rejected(format!("that agent already has a note under `{key}`, and a note from another agent replaces none"));
             }
             // Rule 4.
-            if state.exchange.reserved(key) {
+            if state.exchange.reserved(key).await {
                 return rejected(format!("that agent is waiting for a note under `{key}` already: it asked for one"));
             }
         }
@@ -193,8 +178,9 @@ pub async fn asked(state: &Shared, from: Party, transfer: Transfer, limit: Durat
     }
     // Rule 5.
     let (decide, decided) = oneshot::channel();
-    let (id, told) = {
-        let mut inner = state.exchange.lock();
+    let told = {
+        let mut inner = state.exchange.inner.lock().await;
+        inner.pending.retain(|_, pending| !pending.decide.is_closed());
         // Rule 9.
         if inner.pending.len() >= MOST {
             return rejected(format!("{MOST} transfers wait on that agent, and no more do at once"));
@@ -202,9 +188,8 @@ pub async fn asked(state: &Shared, from: Party, transfer: Transfer, limit: Durat
         let id = inner.next;
         inner.next += 1;
         inner.pending.insert(id, Pending { from, transfer, until: Instant::now() + limit, decide });
-        (id, notice(inner.pending.len()))
+        notice(inner.pending.len())
     };
-    let _standing = Standing { state: state.clone(), id };
     if let Err(why) = state.peers.tell(&state.client, &own.agent, told).await {
         return rejected(format!("that agent could not be told of it: {why}"));
     }
@@ -217,10 +202,11 @@ pub async fn asked(state: &Shared, from: Party, transfer: Transfer, limit: Durat
 
 /// The transfers that wait on this tool's agent, by id: each with what
 /// it is, who asked for it, and how long is left of its time.
-pub fn list(state: &Shared) -> Value {
-    let inner = state.exchange.lock();
+pub async fn list(state: &Shared) -> Value {
+    let mut inner = state.exchange.inner.lock().await;
+    inner.pending.retain(|_, pending| !pending.decide.is_closed());
     let now = Instant::now();
-    let waiting = inner.pending.iter().filter(|(_, pending)| !pending.decide.is_closed()).map(|(id, pending)| {
+    let waiting = inner.pending.iter().map(|(id, pending)| {
         let mut stated = json!({ "id": id, "type": kind(&pending.transfer), "from": pending.from, "key": pending.transfer.key() });
         if let Transfer::Delivery { value, .. } = &pending.transfer {
             stated["bytes"] = json!(value.len());
@@ -232,9 +218,9 @@ pub fn list(state: &Shared) -> Value {
 }
 
 /// The transfer `id`, taken to be decided.
-fn take(state: &Shared, id: u64) -> Result<Pending, String> {
+async fn take(state: &Shared, id: u64) -> Result<Pending, String> {
     let gone = || format!("no transfer has id {id}: none was asked with it, it was accepted or rejected already, or the agent that asked for it stopped waiting");
-    match state.exchange.lock().pending.remove(&id) {
+    match state.exchange.inner.lock().await.pending.remove(&id) {
         Some(pending) if !pending.decide.is_closed() => Ok(pending),
         _ => Err(gone()),
     }
@@ -245,7 +231,7 @@ fn take(state: &Shared, id: u64) -> Result<Pending, String> {
 /// and 7.
 pub async fn accept(state: &Shared, id: u64) -> Result<Value, String> {
     let own = state.own()?;
-    let Pending { from, transfer, decide, .. } = take(state, id)?;
+    let Pending { from, transfer, decide, .. } = take(state, id).await?;
     match transfer {
         Transfer::Delivery { key, value } => {
             let reject = |decide: oneshot::Sender<Outcome>, why: String| {
@@ -253,7 +239,7 @@ pub async fn accept(state: &Shared, id: u64) -> Result<Value, String> {
             };
             // Rules 4 and 7: nothing else may come to the key while this does.
             let taken = format!("that agent has a note under `{key}` now, and a note from another agent replaces none");
-            let Some(_reserved) = reserve(state, &key) else {
+            let Some(_reserved) = reserve(state, &key).await else {
                 reject(decide, taken);
                 return Err(format!("a note is on its way to `{key}` already, so the delivery was rejected and nothing was kept"));
             };
@@ -315,7 +301,7 @@ pub async fn reject(state: &Shared, id: u64, reason: Option<String>) -> Result<V
     {
         return Err(format!("a reason is at most {REASON} characters, and this one is {}", reason.chars().count()));
     }
-    let Pending { from, transfer, decide, .. } = take(state, id)?;
+    let Pending { from, transfer, decide, .. } = take(state, id).await?;
     let why = match &reason {
         Some(reason) => format!("that agent rejected it: {reason}"),
         None => "that agent rejected it".to_string(),
@@ -374,7 +360,7 @@ pub async fn request(state: &Shared, from: reference::Agent, relay: Option<Relay
         return Err("a note is requested of another agent, and that is this one".to_string());
     }
     // Rule 4, from before the key is looked at until the note is kept.
-    let _reserved = reserve(state, &key).ok_or_else(|| format!("a note is on its way to `{key}` already: a request for it is outgoing"))?;
+    let _reserved = reserve(state, &key).await.ok_or_else(|| format!("a note is on its way to `{key}` already: a request for it is outgoing"))?;
     let instance = state.store.instance(&state.client).await?;
     // Rule 2.
     if store::has(instance, &key).await? {
@@ -417,7 +403,7 @@ mod tests {
     /// The `at`th thing any agent was told, once it was: whom, and what.
     async fn told(fake: &Fake, at: usize) -> (Option<String>, String) {
         for _ in 0..400 {
-            if let Some((agent, text)) = fake.told.lock().expect("the fake").get(at).cloned() {
+            if let Some((agent, text)) = fake.told.lock().await.get(at).cloned() {
                 return (agent.name, text);
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -432,8 +418,8 @@ mod tests {
     }
 
     /// The transfers that wait on an agent, without how long is left.
-    fn waiting(state: &Shared) -> Value {
-        let mut listed = list(state)["transfers"].clone();
+    async fn waiting(state: &Shared) -> Value {
+        let mut listed = list(state).await["transfers"].clone();
         for transfer in listed.as_array_mut().expect("transfers") {
             let left = transfer.as_object_mut().expect("a transfer").remove("seconds_left").and_then(|left| left.as_u64()).expect("seconds left");
             assert!(left <= LONG.as_secs());
@@ -447,7 +433,7 @@ mod tests {
             let fake = Arc::new(Fake::default());
             let (Some(alice), Some(bob)) = (faked(&fake, "alice", "sent").await, faked(&fake, "bob", "sent").await) else { return };
             notes::set(&alice, "plan".to_string(), "ship on Friday".to_string()).await.expect("set");
-            assert_eq!(waiting(&bob), json!([]));
+            assert_eq!(waiting(&bob).await, json!([]));
             let sending = tokio::spawn({
                 let alice = alice.clone();
                 async move { send(&alice, named("bob"), None, None, "plan".to_string(), LONG).await }
@@ -456,19 +442,19 @@ mod tests {
             assert_eq!(told(&fake, 0).await, (Some("bob".to_string()), ONE.to_string()));
             assert_eq!(value(&bob, "plan").await, None);
             // What it is, and who asks, bob reads by listing; and it waits on nobody else.
-            assert_eq!(waiting(&bob), json!([{ "id": 0, "type": "delivery", "from": { "agent": { "template": "9f2c", "index": 0, "name": "alice" } }, "key": "plan", "bytes": 14 }]));
-            assert_eq!(waiting(&alice), json!([]));
+            assert_eq!(waiting(&bob).await, json!([{ "id": 0, "type": "delivery", "from": { "agent": { "template": "9f2c", "index": 0, "name": "alice" } }, "key": "plan", "bytes": 14 }]));
+            assert_eq!(waiting(&alice).await, json!([]));
             // Accepted, it is kept under its key, and the sender is told.
             assert_eq!(accept(&bob, 0).await, Ok(json!({ "id": 0, "type": "delivery", "key": "plan", "from": { "agent": { "template": "9f2c", "index": 0, "name": "alice" } }, "bytes": 14, "state": "received" })));
             assert_eq!(sending.await.expect("sent"), Ok(json!({ "key": "plan", "to": { "agent": { "template": "9f2c", "index": 1, "name": "bob" } }, "state": "delivered" })));
             assert_eq!((value(&bob, "plan").await.as_deref(), value(&alice, "plan").await.as_deref()), (Some("ship on Friday"), Some("ship on Friday")));
             // Once: it waits no longer, and is neither accepted nor rejected again.
-            assert_eq!(waiting(&bob), json!([]));
+            assert_eq!(waiting(&bob).await, json!([]));
             assert!(accept(&bob, 0).await.expect_err("gone").contains("no transfer has id 0"));
             assert!(reject(&bob, 0, None).await.expect_err("gone").contains("no transfer has id 0"));
             // Rule 2: bob has a note under the key now, so a second delivery is rejected at once, and bob is told nothing.
             assert!(send(&alice, named("bob"), None, None, "plan".to_string(), LONG).await.expect_err("rejected").contains("already has a note under `plan`"));
-            assert_eq!(fake.told.lock().expect("the fake").len(), 1);
+            assert_eq!(fake.told.lock().await.len(), 1);
             // What is not there is not sent, and nobody sends to itself, or to nobody.
             assert!(send(&alice, named("bob"), None, None, "none".to_string(), LONG).await.expect_err("nothing").contains("no note under `none`"));
             assert!(send(&alice, named("alice"), None, None, "plan".to_string(), LONG).await.expect_err("itself").contains("this one"));
@@ -488,14 +474,14 @@ mod tests {
                 let why = send(&alice, named("bob"), None, asked, "plan".to_string(), LONG).await.expect_err("a choice");
                 assert!(why.contains("`77aa`, `88bb`"), "{why}");
             }
-            assert!(fake.told.lock().expect("the fake").is_empty());
+            assert!(fake.told.lock().await.is_empty());
             // Chosen, and of another template than alice's: it waits there and nowhere else.
             let sending = tokio::spawn({
                 let alice = alice.clone();
                 async move { send(&alice, named("bob"), None, Some("88bb".to_string()), "plan".to_string(), LONG).await }
             });
             told(&fake, 0).await;
-            assert_eq!(waiting(&first), json!([]));
+            assert_eq!(waiting(&first).await, json!([]));
             accept(&second, 0).await.expect("accepted");
             sending.await.expect("sent").expect("delivered");
             assert_eq!((value(&first, "plan").await, value(&second, "plan").await.as_deref()), (None, Some("ship on Friday")));
@@ -509,28 +495,28 @@ mod tests {
             let (Some(alice), Some(bob)) = (faked(&fake, "alice", "asked").await, faked(&fake, "bob", "asked").await) else { return };
             // Rule 3: a request for what is not there is rejected at once.
             assert!(request(&alice, named("bob"), None, None, "findings".to_string(), LONG).await.expect_err("rejected").contains("has no note under `findings`"));
-            assert!(fake.told.lock().expect("the fake").is_empty());
+            assert!(fake.told.lock().await.is_empty());
             notes::set(&bob, "findings".to_string(), "the cache is cold".to_string()).await.expect("set");
             let asking = tokio::spawn({
                 let alice = alice.clone();
                 async move { request(&alice, named("bob"), None, None, "findings".to_string(), LONG).await }
             });
             assert_eq!(told(&fake, 0).await, (Some("bob".to_string()), ONE.to_string()));
-            assert_eq!(waiting(&bob), json!([{ "id": 0, "type": "request", "from": { "agent": { "template": "9f2c", "index": 0, "name": "alice" } }, "key": "findings" }]));
+            assert_eq!(waiting(&bob).await, json!([{ "id": 0, "type": "request", "from": { "agent": { "template": "9f2c", "index": 0, "name": "alice" } }, "key": "findings" }]));
             // Rule 4: while it is outgoing, nothing else comes to the key.
             assert!(notes::set(&alice, "findings".to_string(), "mine".to_string()).await.expect_err("reserved").contains("on its way"));
             assert!(request(&alice, named("bob"), None, None, "findings".to_string(), LONG).await.expect_err("reserved").contains("a request for it is outgoing"));
             assert!(send(&bob, named("alice"), None, None, "findings".to_string(), LONG).await.expect_err("reserved").contains("is waiting for a note under `findings` already"));
-            assert_eq!(fake.told.lock().expect("the fake").len(), 1);
+            assert_eq!(fake.told.lock().await.len(), 1);
             // Accepted, the note as it is then is handed over, and kept by the one that asked.
             notes::set(&bob, "findings".to_string(), "the cache is warm".to_string()).await.expect("set");
             assert_eq!(accept(&bob, 0).await, Ok(json!({ "id": 0, "type": "request", "key": "findings", "to": { "agent": { "template": "9f2c", "index": 0, "name": "alice" } }, "bytes": 17, "state": "sent" })));
             assert_eq!(asking.await.expect("asked"), Ok(json!({ "key": "findings", "from": { "agent": { "template": "9f2c", "index": 1, "name": "bob" } }, "value": "the cache is warm", "bytes": 17, "state": "received" })));
             assert_eq!(value(&alice, "findings").await.as_deref(), Some("the cache is warm"));
             // The key is reserved no longer; and it has a note, so another request is never made.
-            assert!(!alice.exchange.reserved("findings"));
+            assert!(!alice.exchange.reserved("findings").await);
             assert!(request(&alice, named("bob"), None, None, "findings".to_string(), LONG).await.expect_err("has one").contains("you already have a note under `findings`"));
-            assert_eq!(fake.told.lock().expect("the fake").len(), 1);
+            assert_eq!(fake.told.lock().await.len(), 1);
             notes::set(&alice, "findings".to_string(), "mine".to_string()).await.expect("set");
         });
     }
@@ -550,7 +536,7 @@ mod tests {
             told(&fake, 0).await;
             assert_eq!(reject(&bob, 0, Some("  I have my own plan  ".to_string())).await, Ok(json!({ "id": 0, "type": "delivery", "key": "plan", "from": { "agent": { "template": "9f2c", "index": 0, "name": "alice" } }, "state": "rejected" })));
             assert_eq!(sending.await.expect("sent"), Err("the note under `plan` was not delivered: that agent rejected it: I have my own plan".to_string()));
-            assert_eq!((value(&bob, "plan").await, waiting(&bob)), (None, json!([])));
+            assert_eq!((value(&bob, "plan").await, waiting(&bob).await), (None, json!([])));
             // A request, rejected with none: nothing is handed over, and the key is reserved no longer.
             let asking = tokio::spawn({
                 let alice = alice.clone();
@@ -560,7 +546,7 @@ mod tests {
             assert_eq!(reject(&bob, 1, None).await.map(|rejected| rejected["state"].clone()), Ok(json!("rejected")));
             assert_eq!(asking.await.expect("asked"), Err("the request for `findings` was rejected: that agent rejected it".to_string()));
             assert_eq!(value(&alice, "findings").await, None);
-            assert!(!alice.exchange.reserved("findings"));
+            assert!(!alice.exchange.reserved("findings").await);
             // Rejected, it is gone; and a reason is only so long.
             assert!(accept(&bob, 1).await.expect_err("gone").contains("no transfer has id 1"));
             assert!(reject(&bob, 7, Some("r".repeat(REASON + 1))).await.expect_err("too long").contains("at most 500 characters"));
@@ -577,17 +563,17 @@ mod tests {
             // Rule 6, of a delivery and of a request.
             assert!(send(&alice, named("bob"), None, None, "plan".to_string(), SHORT).await.expect_err("late").contains("did not accept"));
             assert!(request(&alice, named("bob"), None, None, "findings".to_string(), SHORT).await.expect_err("late").contains("did not accept"));
-            assert_eq!(fake.told.lock().expect("the fake").len(), 2);
-            assert_eq!(waiting(&bob), json!([]));
+            assert_eq!(fake.told.lock().await.len(), 2);
+            assert_eq!(waiting(&bob).await, json!([]));
             for decided in [accept(&bob, 0).await, accept(&bob, 1).await, reject(&bob, 1, None).await] {
                 assert!(decided.expect_err("gone").contains("stopped waiting"));
             }
             assert_eq!((value(&bob, "plan").await, value(&alice, "findings").await), (None, None));
-            assert!(!alice.exchange.reserved("findings"));
+            assert!(!alice.exchange.reserved("findings").await);
             // An agent that cannot be told is asked nothing.
-            *fake.deaf.lock().expect("the fake") = true;
+            *fake.deaf.lock().await = true;
             assert!(send(&alice, named("bob"), None, None, "plan".to_string(), LONG).await.expect_err("untold").contains("could not be told"));
-            assert!(bob.exchange.lock().pending.is_empty());
+            assert!(bob.exchange.inner.lock().await.pending.iter().all(|(_, pending)| pending.decide.is_closed()));
         });
     }
 
@@ -637,7 +623,7 @@ mod tests {
             });
             assert_eq!(told(&fake, 0).await, (Some("bob".to_string()), ONE.to_string()));
             let from = json!({ "agent": { "template": "9f2c", "index": 0, "name": "alice" }, "account": account });
-            assert_eq!(waiting(&bob), json!([{ "id": 0, "type": "delivery", "from": from, "key": "plan", "bytes": 14 }]));
+            assert_eq!(waiting(&bob).await, json!([{ "id": 0, "type": "delivery", "from": from, "key": "plan", "bytes": 14 }]));
             assert_eq!(accept(&bob, 0).await.map(|accepted| accepted["from"].clone()), Ok(from.clone()));
             // The sender is told whom it reached, and by which route.
             assert_eq!(sending.await.expect("sent"), Ok(json!({ "key": "plan", "to": { "agent": { "template": "9f2c", "index": 1, "name": "bob" }, "relay": ["3xK9"] }, "state": "delivered" })));
@@ -677,11 +663,11 @@ mod tests {
             }
             // Each is told with how many wait by then.
             assert_eq!(told(&fake, MOST - 1).await.1, "<Notes>\nYou have 64 transfers waiting\n</Notes>");
-            assert_eq!(waiting(&bob).as_array().map(Vec::len), Some(MOST));
+            assert_eq!(waiting(&bob).await.as_array().map(Vec::len), Some(MOST));
             // Rule 9.
             assert!(send(&alice, named("bob"), None, None, format!("note/{MOST}"), LONG).await.expect_err("too many").contains("64 transfers wait on that agent"));
             // One decided makes room for one.
-            let first = waiting(&bob)[0]["id"].as_u64().expect("an id");
+            let first = waiting(&bob).await[0]["id"].as_u64().expect("an id");
             reject(&bob, first, None).await.expect("rejected");
             let one_more = tokio::spawn({
                 let alice = alice.clone();

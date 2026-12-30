@@ -336,7 +336,7 @@ impl Peers {
     pub async fn tell(&self, client: &Client, agent: &key::Agent, text: String) -> Result<(), String> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            return fake.tell(agent, text);
+            return fake.tell(agent, text).await;
         }
         let request = message::client::request::Frame {
             agent: reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index },
@@ -364,7 +364,9 @@ impl Peers {
 /// is kept.
 #[cfg(test)]
 pub mod fake {
-    use std::sync::{Arc, Mutex, PoisonError, Weak};
+    use std::sync::{Arc, Weak};
+
+    use tokio::sync::Mutex;
 
     use super::*;
     use crate::state::State;
@@ -397,7 +399,7 @@ pub mod fake {
         /// Hand `transfer` to the Notes of `to`, as its API is: as its
         /// agent's Notes, or through a `relay`, as an account.
         pub async fn transfer(&self, own: &Own, to: &reference::Agent, relay: Option<&Relay>, asked: Option<&str>, transfer: &Transfer, limit: Duration) -> Result<Outcome, String> {
-            let notes: Vec<(String, Arc<State>)> = self.notes.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(|(template, state)| Some((template.clone(), state.upgrade()?))).collect();
+            let notes: Vec<(String, Arc<State>)> = self.notes.lock().await.iter().filter_map(|(template, state)| Some((template.clone(), state.upgrade()?))).collect();
             let named = |(_, state): &&(String, Arc<State>)| {
                 state.own().is_ok_and(|theirs| theirs.image == own.image && match to {
                     reference::Agent::Name { name } => theirs.agent.name.as_ref() == Some(name),
@@ -415,11 +417,11 @@ pub mod fake {
         }
 
         /// Keep what `agent` is told.
-        pub fn tell(&self, agent: &key::Agent, text: String) -> Result<(), String> {
-            if *self.deaf.lock().unwrap_or_else(PoisonError::into_inner) {
+        pub async fn tell(&self, agent: &key::Agent, text: String) -> Result<(), String> {
+            if *self.deaf.lock().await {
                 return Err("the civilization did not deliver the message".to_string());
             }
-            self.told.lock().unwrap_or_else(PoisonError::into_inner).push((agent.clone(), text));
+            self.told.lock().await.push((agent.clone(), text));
             Ok(())
         }
     }

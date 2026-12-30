@@ -55,7 +55,7 @@ pub async fn set(state: &Shared, at: String, text: String) -> Result<Value, Stri
     key(&at)?;
     value(&text)?;
     // Rule 4.
-    if state.exchange.reserved(&at) {
+    if state.exchange.reserved(&at).await {
         return Err(format!("a note is on its way to `{at}`: it was asked of another agent, and the key is reserved until it comes or the request ends"));
     }
     let instance = state.store.instance(&state.client).await?;

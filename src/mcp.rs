@@ -204,7 +204,7 @@ async fn answer(state: &Shared, name: &str, arguments: JsonObject) -> Result<Val
         }
         "list_transfers" => {
             let Nothing {} = parameters(arguments)?;
-            Ok(exchange::list(state))
+            Ok(exchange::list(state).await)
         }
         "accept_transfer" => exchange::accept(state, parameters::<Accept>(arguments)?.id).await,
         "reject_transfer" => {
@@ -311,7 +311,7 @@ mod tests {
             ] {
                 assert_eq!(call(&alice, name, arguments(wrong.clone())).await.is_error, Some(true), "{name} {wrong}");
             }
-            assert!(fake.told.lock().expect("the fake").is_empty());
+            assert!(fake.told.lock().await.is_empty());
             // Kept, read, listed.
             assert_eq!(said(call(&alice, "set_note", arguments(json!({ "key": "plan", "value": "ship on Friday" }))).await)["structuredContent"], json!({ "key": "plan", "bytes": 14, "replaced": false }));
             assert_eq!(said(call(&alice, "get_note", arguments(json!({ "key": "plan" }))).await)["structuredContent"]["value"], "ship on Friday");
@@ -322,13 +322,13 @@ mod tests {
                 async move { call(&alice, "send_note", arguments(json!({ "agent": { "name": "bob" }, "key": "plan" }))).await }
             });
             for _ in 0..400 {
-                if !fake.told.lock().expect("the fake").is_empty() {
+                if !fake.told.lock().await.is_empty() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             assert_eq!(
-                fake.told.lock().expect("the fake")[0].1,
+                fake.told.lock().await[0].1,
                 "<Notes>\nYou have 1 transfer waiting\n</Notes>"
             );
             let listed = said(call(&bob, "list_transfers", JsonObject::new()).await)["structuredContent"]["transfers"][0].clone();
@@ -346,13 +346,13 @@ mod tests {
                 async move { call(&alice, "request_note", arguments(json!({ "agent": { "template": "9f2c", "index": 1 }, "key": "findings", "wait_seconds": 60 }))).await }
             });
             for _ in 0..400 {
-                if fake.told.lock().expect("the fake").len() == 2 {
+                if fake.told.lock().await.len() == 2 {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             assert_eq!(
-                fake.told.lock().expect("the fake")[1].1,
+                fake.told.lock().await[1].1,
                 "<Notes>\nYou have 1 transfer waiting\n</Notes>"
             );
             assert_eq!(said(call(&bob, "accept_transfer", arguments(json!({ "id": 1 }))).await)["structuredContent"]["state"], "sent");
